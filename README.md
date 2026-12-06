@@ -1,0 +1,65 @@
+# cs2imp
+
+Source 1 → CS2 map conversion with a cleanup/fix-up stage around Valve's importer. One Rust binary, no
+runtime dependencies. Built and tested against a real decompiled map (`kz_redemption_csgo`).
+
+    cargo build --release          # binary: target/release/cs2imp
+    cs2imp            # (or double-click cs2imp.exe) opens a window: drop a .bsp, get an addon project
+
+## Simple mode (GUI)
+
+Drop a `.bsp` on the page. It finds CS2 via Steam, decompiles, cleans, converts sky/lighting/fog, adds
+probes and runs Valve's importer, writing to `<CS2>/content/csgo_addons/<mapname>`.
+You need `bspsrc.jar` (or `bspsrc.exe`) in a `bspsrc` folder next to cs2imp, and Java if you use the jar
+(the bspsrc *-windows* download bundles its own). If Valve's importer isn't found, everything else is still
+prepared into `<addon>/prepared/`. The advanced commands below remain available.
+
+## What it fixes
+
+| Problem | Command / flag | What it does |
+|---|---|---|
+| Skybox missing or wrong | `sky`, on by default in `import` | Reads the 6 VTF faces (from the BSP's embedded files, or loose folders), works out each face's rotation/flip by matching pixels along the shared cube edges, writes a seamless equirect panorama + h-cross cubemap + a `sky.vfx` `.vmat`. |
+| Sun, ambient, fog lost | `lighting`, on by default | `light_environment` gets CS2 keys (`color`, `brightness`, `skytexture` → new `env_sky`); `env_fog_controller` → `env_gradient_fog`. Original S1 keys are kept. |
+| No cubemaps / probes | `probes`, on by default | Tiles the sealed playable air with `env_combined_light_probe_volume` (`box_mins/box_maxs`). |
+| Faces that run into the void | `--trim` | Clips brushes that cross the playable region's padded bounding box with an axis-aligned plane (stays convex; new face is nodraw). |
+| Buried leftover brushes | `clean` (default) | Flood-fills playable air from spawns **and `info_teleport_destination`s**; removes brushes with no air near them. |
+| Nodraw / hidden faces | `--cull-faces` | Retextures faces that never touch playable air to nodraw. |
+| Slivers, degenerate brushes | `clean` (default) | Thresholds `--min-volume`, `--min-thickness`. |
+
+## Typical use
+
+    # 1. See what it would do (writes nothing)
+    cs2imp clean map.vmf --trim --cull-faces --dry-run --report report.txt
+    # 2. Full pipeline from a BSP
+    cs2imp import --cs2 "C:/.../Counter-Strike Global Offensive" --s1 "D:/csgo/csgo" ^
+        --s1-content D:/s1content --bsp kz_map.bsp --addon kz_map --trim
+    # print the external commands only:      add --dry-run
+
+Pieces on their own: `cs2imp sky --bsp map.bsp --out <addon content dir>`, `cs2imp probes in.vmf`,
+`cs2imp lighting in.vmf --sky-vmat materials/skybox/x/x.vmat`, `cs2imp inspect in.vmf`.
+`cs2imp init-config` writes `tools.cfg` (decompile / import command templates).
+
+## Verified vs. not verified
+
+Verified here, on the real map:
+* BSP → VMF with bspsrc 1.4.8 (`java -jar bspsrc.jar in.bsp -o out.vmf`, exit code 0).
+* Sky: VTF decode (DXT1 etc.), seam matching, panorama output — checked by eye; seams are continuous.
+* Cleanup, trim, probes, lighting/fog conversion, the whole pipeline (with the Valve importer stubbed).
+* The importer command line is copied from the cs2-map-importer source (`source1import.exe -retail -nop4
+  -nop4sync -src1gameinfodir … -s2addon … -game csgo maps/<map>.vmf`). Exit codes 0 and 100 are accepted.
+
+**Not verified (needs CS2 / Windows):**
+* That the importer passes `env_gradient_fog`, `env_sky`, `env_combined_light_probe_volume` through. The
+  values are also written to `*.lighting.txt` / `*.probes.txt`, so you can place them by hand.
+* That `sky.vfx` takes the equirect PNG directly. If Hammer shows a bad sky, make a texture from
+  `*_hcross.png` or `*_equirect.png` in the Asset Browser. `--yaw 90/180/270` rotates the panorama.
+* Sun brightness is a heuristic (`--sun-scale`, default 0.01 × S1 intensity). Tune after baking.
+* Panorama handedness (mirrored or not) is inferred from the engine's face names; if lettering or
+  landmarks look mirrored in game, tell me and it's a one-line flip.
+
+## Limits
+
+* The void/trim/cull passes need a sealed map with spawns. They refuse to run on leaks.
+* `--trim` cuts along the world axes only; a rotated outer shell is not cut.
+* Displacement brushes are never modified. Point `light` entities are not converted.
+* Run `--dry-run --report` first. Every removed brush ID is listed.

@@ -1,0 +1,13 @@
+[package]
+name = "cs2imp"
+version = "0.1.0"
+edition = "2021"
+description = "Source 1 -> CS2 map import pipeline with a VMF cleanup stage (tumors, buried nodraw, void geometry)"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+png = "0.17"
+miniz_oxide = "0.7"
+
+[profile.release]
+opt-level = 3
