@@ -339,7 +339,9 @@ impl Ctx<'_> {
         name
     }
 
-    fn ambient(&mut self, e: &Node) -> Option<(String, bool)> {
+    /// `(event, start_on_spawn, looping_soundscape)`. Looping sounds become a one-child soundscape so an
+    /// `env_soundscape` can play them; one-shots stay `point_soundevent`.
+    fn ambient(&mut self, e: &Node) -> Option<(String, bool, bool)> {
         let msg = e.get("message")?.trim().to_string();
         if msg.is_empty() {
             return None;
@@ -361,6 +363,16 @@ impl Ctx<'_> {
         let vol = (health / 10.0 * svol).clamp(0.0, 1.0);
         let pitch = e.get("pitch").and_then(parse_f).filter(|p| *p > 0.0).unwrap_or(spitch) / 100.0;
         let radius = e.get("radius").and_then(parse_f).filter(|r| *r > 0.0).unwrap_or_else(|| level_to_radius(slevel));
+        let loops = flags & 32 == 0 && waves.iter().any(|w| self.files.read(&format!("sound/{w}")).and_then(|b| wav_info(&b)).map_or(false, |i| i.1));
+        let hint = e.get("targetname").filter(|t| !t.is_empty()).unwrap_or("ambient").to_string();
+        if loops {
+            let origin = e.get("origin").and_then(parse_origin);
+            let everywhere = flags & 1 != 0;
+            let rule = Rule { looping: true, waves, time: (0.0, 0.0), vol: (vol, vol), pitch: (pitch * 100.0, pitch * 100.0), pos: Pos::None, level: 70.0 + 20.0 * (radius / 1250.0).log10() };
+            let child = self.child(&rule, if everywhere { None } else { origin }, &hint)?;
+            let body = format!("\t\tenable_child_events = true\n\t\tsoundevent_01 = \n\t\t[\n\t\t\t\"{child}\",\n\t\t]\n");
+            return Some((self.add(&format!("{hint}_scape"), "amb.soundscapeParent.base", body), flags & 16 == 0, true));
+        }
         let mut body = format!("\t\tvolume = {}\n\t\tpitch = {}\n", num(vol), num(pitch));
         let base = if flags & 1 != 0 {
             "amb.looping.stereo.base"
@@ -369,8 +381,7 @@ impl Ctx<'_> {
             "amb.base"
         };
         body.push_str(&vsnd(&waves));
-        let hint = e.get("targetname").filter(|t| !t.is_empty()).unwrap_or("ambient").to_string();
-        Some((self.add(&hint, base, body), flags & 16 == 0))
+        Some((self.add(&hint, base, body), flags & 16 == 0, false))
     }
 
     fn child(&mut self, r: &Rule, pos: Option<V3>, hint: &str) -> Option<String> {
@@ -455,10 +466,12 @@ impl Ctx<'_> {
 }
 
 
-fn new_input(old: &str) -> Option<&'static str> {
-    match old.to_ascii_lowercase().as_str() {
-        "playsound" => Some("StartSound"),
-        "stopsound" => Some("StopSound"),
+fn new_input(old: &str, soundscape: bool) -> Option<&'static str> {
+    match (old.to_ascii_lowercase().as_str(), soundscape) {
+        ("playsound", false) => Some("StartSound"),
+        ("stopsound", false) => Some("StopSound"),
+        ("playsound", true) => Some("Enable"),
+        ("stopsound", true) => Some("Disable"),
         _ => None,
     }
 }
@@ -470,9 +483,9 @@ pub fn convert(vmf: &mut Vmf, files: &Files, map: &str) -> Output {
             cx.origins.entry(t.to_string()).or_insert(o);
         }
     }
-    let (mut n_amb, mut n_ss) = (0, 0);
+    let (mut n_amb, mut n_ss, mut n_loop) = (0, 0, 0);
     // converted ambient_generic targetnames (their inputs get renamed afterwards)
-    let mut renamed: BTreeSet<String> = BTreeSet::new();
+    let mut io: BTreeMap<String, bool> = BTreeMap::new();
     for i in 0..vmf.roots.len() {
         if !vmf.roots[i].name.eq_ignore_ascii_case("entity") {
             continue;
@@ -481,16 +494,26 @@ pub fn convert(vmf: &mut Vmf, files: &Files, map: &str) -> Output {
         match class.as_str() {
             "ambient_generic" => {
                 let e = vmf.roots[i].clone();
-                let Some((ev, start)) = cx.ambient(&e) else { continue };
+                let Some((ev, start, scape)) = cx.ambient(&e) else { continue };
+                let radius = e.get("radius").and_then(parse_f).filter(|r| *r > 0.0).unwrap_or(1250.0);
+                let everywhere = e.get("spawnflags").and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0) & 1 != 0;
                 let e = &mut vmf.roots[i];
                 e.props.retain(|(k, _)| !["message", "health", "radius", "pitch", "pitchstart", "spawnflags", "sourceentityname", "preset", "volstart", "fadeinsecs", "fadeoutsecs", "lfotype", "lforate", "lfomodpitch", "lfomodvol", "cspinup"].iter().any(|x| k.eq_ignore_ascii_case(x)));
-                e.set("classname", "point_soundevent".into());
-                e.set("soundName", ev);
-                e.set("startOnSpawn", if start { "1" } else { "0" }.into());
-                if let Some(t) = e.get("targetname").filter(|t| !t.is_empty()) {
-                    renamed.insert(t.to_string());
+                if scape {
+                    e.set("classname", "env_soundscape".into());
+                    e.set("soundscape", ev);
+                    e.set("radius", if everywhere { "-1".to_string() } else { num(radius).trim_end_matches(".0").to_string() });
+                    e.set("StartDisabled", if start { "0" } else { "1" }.into());
+                    n_loop += 1;
+                } else {
+                    e.set("classname", "point_soundevent".into());
+                    e.set("soundName", ev);
+                    e.set("startOnSpawn", if start { "1" } else { "0" }.into());
+                    n_amb += 1;
                 }
-                n_amb += 1;
+                if let Some(t) = e.get("targetname").filter(|t| !t.is_empty()) {
+                    io.insert(t.to_string(), scape);
+                }
             }
             "env_soundscape" | "env_soundscape_proxy" | "env_soundscape_triggerable" => {
                 let e = vmf.roots[i].clone();
@@ -527,13 +550,13 @@ pub fn convert(vmf: &mut Vmf, files: &Files, map: &str) -> Output {
     }
     // I/O aimed at converted ambient_generics
     let mut dropped_io = 0;
-    if !renamed.is_empty() {
+    if !io.is_empty() {
         for r in vmf.roots.iter_mut() {
             for c in r.children.iter_mut().filter(|c| c.name.eq_ignore_ascii_case("connections")) {
                 for (_, v) in c.props.iter_mut() {
                     let parts: Vec<&str> = v.splitn(5, ',').collect();
-                    if parts.len() >= 2 && renamed.contains(parts[0]) {
-                        match new_input(parts[1]) {
+                    if parts.len() >= 2 && io.contains_key(parts[0]) {
+                        match new_input(parts[1], io[parts[0]]) {
                             Some(ni) => {
                                 let mut p: Vec<String> = parts.iter().map(|s| s.to_string()).collect();
                                 p[1] = ni.to_string();
@@ -546,7 +569,7 @@ pub fn convert(vmf: &mut Vmf, files: &Files, map: &str) -> Output {
             }
         }
     }
-    cx.out.log.insert(0, format!("sound: {n_amb} ambient_generic -> point_soundevent, {n_ss} soundscape entities -> env_soundscape, {} soundevents, {} sound files", cx.out.events.len(), cx.out.waves.len()));
+    cx.out.log.insert(0, format!("sound: {n_amb} one-shot ambient_generic -> point_soundevent, {n_loop} looping ambient_generic -> env_soundscape, {n_ss} soundscape entities -> env_soundscape, {} soundevents, {} sound files", cx.out.events.len(), cx.out.waves.len()));
     if dropped_io > 0 {
         cx.out.log.push(format!("  sound: {dropped_io} outputs target sound inputs with no point_soundevent equivalent (ToggleSound, FadeIn, Volume, ...); they are left as they were"));
     }
@@ -647,7 +670,7 @@ mod tests {
     #[test]
     fn ambient_generic_becomes_point_soundevent_and_io_is_renamed() {
         let mut v = Vmf::parse("entity\n{\n\"id\" \"4\"\n\"classname\" \"ambient_generic\"\n\"targetname\" \"hum\"\n\"origin\" \"10 20 30\"\n\"message\" \"#redemption/hum.wav\"\n\"health\" \"5\"\n\"radius\" \"800\"\n\"spawnflags\" \"16\"\n}\nentity\n{\n\"id\" \"5\"\n\"classname\" \"func_button\"\nconnections\n{\n\"OnPressed\" \"hum,PlaySound,,0,-1\"\n\"OnDamaged\" \"hum,ToggleSound,,0,-1\"\n}\n}\n").unwrap();
-        let f = files(&[("sound/redemption/hum.wav", wav(true))]);
+        let f = files(&[("sound/redemption/hum.wav", wav(false))]);
         let o = convert(&mut v, &f, "kz_x");
         let e = &v.roots[0];
         assert_eq!(e.get("classname"), Some("point_soundevent"));
@@ -660,6 +683,22 @@ mod tests {
         assert_eq!(c.props[0].1, "hum,StartSound,,0,-1");
         assert_eq!(c.props[1].1, "hum,ToggleSound,,0,-1");
         assert!(o.waves.contains("redemption/hum.wav"));
+    }
+
+    #[test]
+    fn looping_ambient_becomes_env_soundscape() {
+        let mut v = Vmf::parse("entity\n{\n\"id\" \"4\"\n\"classname\" \"ambient_generic\"\n\"targetname\" \"wind\"\n\"origin\" \"10 20 30\"\n\"message\" \"amb/wind.wav\"\n\"radius\" \"900\"\n}\nentity\n{\n\"id\" \"5\"\n\"classname\" \"func_button\"\nconnections\n{\n\"OnPressed\" \"wind,StopSound,,0,-1\"\n}\n}\n").unwrap();
+        let o = convert(&mut v, &files(&[("sound/amb/wind.wav", wav(true))]), "m");
+        let e = &v.roots[0];
+        assert_eq!(e.get("classname"), Some("env_soundscape"));
+        assert_eq!(e.get("radius"), Some("900"));
+        assert_eq!(e.get("StartDisabled"), Some("0"));
+        assert_eq!(e.get("origin"), Some("10 20 30"));
+        let parent = &o.events[e.get("soundscape").unwrap()];
+        assert!(parent.contains("amb.soundscapeParent.base") && parent.contains("enable_child_events = true"));
+        let all: String = o.events.values().cloned().collect();
+        assert!(all.contains("amb.looping.atXYZ.base") && all.contains("position = [ 10.0, 20.0, 30.0 ]"), "{all}");
+        assert_eq!(v.roots[1].children[0].props[0].1, "wind,Disable,,0,-1");
     }
 
     #[test]
