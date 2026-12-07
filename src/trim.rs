@@ -6,7 +6,7 @@
 //! them: every brush crossing the playable region's padded bounding box is clipped by an
 //! axis-aligned plane, which keeps it convex, and the new cut face is `tools/toolsnodraw`.
 
-use crate::clean::build_fill;
+use crate::clean::fill_vmf;
 use crate::geom::{v3, Plane, V3};
 use crate::kv::Node;
 use crate::vmf::{brush_from_node, Vmf, NODRAW};
@@ -119,7 +119,7 @@ pub fn run(vmf: &mut Vmf, o: &TrimOptions) -> Result<TrimReport, String> {
     let (lo, hi) = {
         let brushes = vmf.brushes();
         let alive = vec![true; brushes.len()];
-        let fill = build_fill(&brushes, &alive, &spawns, o.voxel)?;
+        let fill = fill_vmf(vmf, &brushes, &alive, o.voxel)?;
         fill.air_bounds().ok_or("flood fill produced no air")?
     };
     let m = v3(o.margin, o.margin, o.margin);

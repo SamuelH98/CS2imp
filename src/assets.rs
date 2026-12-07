@@ -93,6 +93,76 @@ fn vmt_refs(text: &str) -> (Vec<String>, Vec<String>) {
     (tex, inc)
 }
 
+/// Quote bare `[x y z]` values so the KeyValues parser keeps them as one token. Comments are dropped.
+fn quote_brackets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for line in text.lines() {
+        let mut inq = false;
+        let cs: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < cs.len() {
+            let c = cs[i];
+            if c == '"' {
+                inq = !inq;
+            } else if !inq && c == '/' && cs.get(i + 1) == Some(&'/') {
+                break;
+            } else if !inq && c == '[' {
+                if let Some(j) = cs[i..].iter().position(|&x| x == ']') {
+                    out.push('"');
+                    out.extend(&cs[i..=i + j]);
+                    out.push('"');
+                    i += j + 1;
+                    continue;
+                }
+            }
+            out.push(c);
+            i += 1;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Resolve a `patch` material (vbsp writes one per cubemap-patched face, and mappers use them for colour
+/// variants such as `concrete_floor_02_blue`): the importer cannot follow `include`, so it produces no
+/// `.vmat` and the faces show up as Invalid Material. Returns the plain material with the patch's
+/// `insert`/`replace` values applied, or `None` if `text` is not a patch or its base cannot be found.
+pub fn flatten_vmt(text: &str, read: &dyn Fn(&str) -> Option<String>, depth: u32) -> Option<String> {
+    if depth > 8 {
+        return None;
+    }
+    let root = crate::kv::parse(&quote_brackets(text)).ok()?.into_iter().next()?;
+    if !root.name.eq_ignore_ascii_case("patch") {
+        return None;
+    }
+    let inc = root.get("include")?.replace('\\', "/");
+    let inc = inc.trim_start_matches('/').to_ascii_lowercase();
+    let inc = if inc.starts_with("materials/") { inc } else { format!("materials/{inc}") };
+    let base_text = read(&inc)?;
+    let base_text = flatten_vmt(&base_text, read, depth + 1).unwrap_or(base_text);
+    let mut base = crate::kv::parse(&quote_brackets(&base_text)).ok()?.into_iter().next()?;
+    if base.name.eq_ignore_ascii_case("patch") {
+        return None;
+    }
+    for blk in ["replace", "insert"] {
+        let Some(b) = root.kids(blk).next() else { continue };
+        for (k, v) in &b.props {
+            if blk == "replace" && base.get(k).is_none() {
+                continue;
+            }
+            base.set(k, v.clone());
+        }
+        for c in &b.children {
+            if let Some(slot) = base.children.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&c.name)) {
+                *slot = c.clone();
+            } else {
+                base.children.push(c.clone());
+            }
+        }
+    }
+    Some(crate::kv::write(&[base]))
+}
+
 /// Quoted or bare words of a VMT, comments removed. Enough for key/value pairs; braces are dropped.
 fn quoted_tokens(text: &str) -> Vec<String> {
     let mut out = vec![];
@@ -164,6 +234,33 @@ fn mdl_materials(mdl: &[u8], exists: &dyn Fn(&str) -> bool) -> Vec<String> {
             }
         }
     }
+    out
+}
+
+/// Materials whose VMT says light and sight pass through them (translucent, alpha-tested, additive, glass
+/// surface). Used so glass and fences do not count as walls when working out what players can see.
+pub fn see_through_materials(files: &Files, mats: &HashSet<String>) -> Vec<String> {
+    let mut out = vec![];
+    for m in mats {
+        if m.starts_with("tools/") {
+            continue;
+        }
+        let Some(b) = files.read(&format!("materials/{m}.vmt")) else { continue };
+        let mut text = String::from_utf8_lossy(&b).to_string();
+        let rd = |rel: &str| files.read(rel).map(|b| String::from_utf8_lossy(&b).to_string());
+        if let Some(flat) = flatten_vmt(&text, &rd, 0) {
+            text = flat;
+        }
+        let t = quoted_tokens(&text);
+        let hit = t.windows(2).any(|w| {
+            let (k, v) = (w[0].to_ascii_lowercase(), w[1].trim().to_ascii_lowercase());
+            ((k == "$translucent" || k == "$alphatest" || k == "$additive") && v == "1") || (k == "$surfaceprop" && v.contains("glass"))
+        });
+        if hit {
+            out.push(m.clone());
+        }
+    }
+    out.sort();
     out
 }
 
@@ -274,7 +371,14 @@ pub fn extract(files: &Files, want: &Wanted, skyname: Option<&str>, out: &Path) 
                 sum.vmts.push(vmt.clone());
             }
             if let Some(b) = files.read(&vmt) {
-                let (tex, inc) = vmt_refs(&String::from_utf8_lossy(&b));
+                let mut text = String::from_utf8_lossy(&b).to_string();
+                let rd = |rel: &str| files.read(rel).map(|b| String::from_utf8_lossy(&b).to_string());
+                if let Some(flat) = flatten_vmt(&text, &rd, 0) {
+                    // overwrite the copy just written: the importer gets a plain material
+                    let _ = fs::write(out.join(&vmt), &flat);
+                    text = flat;
+                }
+                let (tex, inc) = vmt_refs(&text);
                 for t in tex {
                     put(&format!("materials/{}.vtf", t.to_ascii_lowercase()), &mut sum);
                 }
@@ -355,5 +459,22 @@ mod tests {
         m[270..281].copy_from_slice(b"models/box/");
         let got = mdl_materials(&m, &|p| p == "materials/models/box/crate.vmt");
         assert_eq!(got, vec!["models/box/crate"]);
+    }
+
+    #[test]
+    fn patch_material_is_flattened_onto_its_base() {
+        let base = "\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"concrete/concrete_floor_02\"\n\t$color [1 1 1]\n\t\"$surfaceprop\" \"concrete\"\n}\n";
+        let patch = "patch\n{\n\tinclude \"materials/concrete/concrete_floor_02.vmt\"\n\tinsert\n\t{\n\t\t$color \"[0.4 0.5 1]\"\n\t\t$envmap env_cubemap\n\t}\n\treplace\n\t{\n\t\t$surfaceprop \"metal\"\n\t\t$nothere \"x\"\n\t}\n}\n";
+        let rd = |p: &str| (p == "materials/concrete/concrete_floor_02.vmt").then(|| base.to_string());
+        let flat = flatten_vmt(patch, &rd, 0).expect("flattened");
+        let n = crate::kv::parse(&flat).unwrap().remove(0);
+        assert_eq!(n.name, "LightmappedGeneric");
+        assert_eq!(n.get("$basetexture"), Some("concrete/concrete_floor_02"));
+        assert_eq!(n.get("$color"), Some("[0.4 0.5 1]"));
+        assert_eq!(n.get("$surfaceprop"), Some("metal"));
+        assert!(n.get("$nothere").is_none(), "replace only changes keys that exist");
+        // plain material and missing base are left alone
+        assert!(flatten_vmt(base, &rd, 0).is_none());
+        assert!(flatten_vmt(patch, &|_: &str| None, 0).is_none());
     }
 }

@@ -224,7 +224,8 @@ mod tests {
         let mut main = Vmf::parse(&gen("--sky")).unwrap();
         split_skybox(&mut main, 8.0).unwrap();
         let r = analyze(&main, &Options::default());
-        assert_eq!(r.count(Reason::Void), 2, "the same two void brushes as before, none from the sky");
+        // far brush, brush behind the wall and the nodraw filler in the floor; none from the sky
+        assert_eq!(r.count(Reason::Void), 3, "no sky brushes removed");
     }
 }
 

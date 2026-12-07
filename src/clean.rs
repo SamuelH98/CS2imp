@@ -102,7 +102,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Default)]
-struct Fx(u64);
+pub(crate) struct Fx(u64);
 impl Hasher for Fx {
     fn finish(&self) -> u64 { self.0 }
     fn write(&mut self, bytes: &[u8]) {
@@ -232,65 +232,15 @@ fn rasterize(grid: &Grid, b: &Brush, solid: &mut Cells) {
     }
 }
 
-/// Is any sample of this face next to playable air? Samples are spread across the polygon.
-pub(crate) fn side_exposed(grid: &Grid, air: &Cells, pl: &crate::geom::Plane, poly: &[V3]) -> bool {
-    let c = poly.iter().fold(v3(0.0, 0.0, 0.0), |a, v| a + *v) / poly.len() as f64;
-    let up = if pl.n.z.abs() < 0.9 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) };
-    let u = pl.n.cross(up).norm();
-    let v = pl.n.cross(u);
-    let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for p in poly {
-        let d = *p - c;
-        u0 = u0.min(d.dot(u));
-        u1 = u1.max(d.dot(u));
-        v0 = v0.min(d.dot(v));
-        v1 = v1.max(d.dot(v));
-    }
-    let steps = |lo: f64, hi: f64| (((hi - lo) / grid.s).ceil() as usize).clamp(1, 24);
-    let (nu, nv) = (steps(u0, u1), steps(v0, v1));
-    let inside = |p: V3| {
-        let (mut pos, mut neg) = (false, false);
-        for k in 0..poly.len() {
-            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
-            let t = (b - a).cross(p - a).dot(pl.n);
-            if t > 1e-6 { pos = true }
-            if t < -1e-6 { neg = true }
-        }
-        !(pos && neg)
-    };
-    let probe = |p: V3| -> bool {
-        let q = grid.cell_of(p + pl.n * (0.75 * grid.s));
-        for dz in -1..=1 {
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    if air.get((q.0 + dx, q.1 + dy, q.2 + dz)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    };
-    if probe(c) {
-        return true;
-    }
-    for i in 0..=nu {
-        for j in 0..=nv {
-            let fu = u0 + (u1 - u0) * (i as f64 / nu as f64);
-            let fv = v0 + (v1 - v0) * (j as f64 / nv as f64);
-            let p = c + u * fu + v * fv;
-            if inside(p) && probe(p) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 pub(crate) struct Fill {
     pub(crate) grid: Grid,
     pub(crate) air: Cells,
+    /// Conservatively rasterized blocking brushes (a cell touched by any blocking brush).
+    pub(crate) solid: Cells,
     pub(crate) frontier: Vec<C3>,
+    /// How many extra seeds were accepted / rejected (for the report).
+    pub(crate) extra_accepted: usize,
+    pub(crate) extra_rejected: usize,
 }
 
 impl Fill {
@@ -315,6 +265,46 @@ impl Fill {
 /// Rasterize blocking brushes and flood-fill air outward from `seeds`.
 /// Errors describe why the fill is unusable (leak, seeds buried, ...).
 pub(crate) fn build_fill(brushes: &[Brush], alive: &[bool], seeds: &[V3], s: f64) -> Result<Fill, String> {
+    build_fill_ex(brushes, alive, seeds, &[], s, false)
+}
+
+/// Pocket flood for one extra seed. `Ok` = a sealed pocket (all its cells), `Err` = it escaped the map
+/// (the cells visited so far, so other seeds inside the same void are skipped).
+fn flood_pocket(grid: &Grid, solid: &Cells, seed: C3) -> Result<Vec<C3>, Vec<C3>> {
+    const POCKET_CAP: u64 = 60_000_000;
+    let mut seen = Cells::default();
+    let mut list: Vec<C3> = Vec::new();
+    let mut stack = vec![seed];
+    seen.set(seed);
+    while let Some(c) = stack.pop() {
+        if !grid.interior(c) || seen.count > POCKET_CAP {
+            return Err(list);
+        }
+        list.push(c);
+        for d in DIRS {
+            let nb = (c.0 + d.0, c.1 + d.1, c.2 + d.2);
+            if !solid.get(nb) && seen.set(nb) {
+                stack.push(nb);
+            }
+        }
+    }
+    Ok(list)
+}
+
+/// Like `build_fill`, plus:
+///  * `extra` seeds (lights, props, cubemaps...) that each get their own flood. A pocket that is sealed
+///    joins the playable air (so areas reached by triggers, pushes or drops are not mistaken for void);
+///    a pocket that escapes the map is thrown away.
+///  * `open_see_through`: glass / fence / grate brushes do not block the fill, so what a player sees
+///    through them counts as visible space.
+pub(crate) fn build_fill_ex(
+    brushes: &[Brush],
+    alive: &[bool],
+    seeds: &[V3],
+    extra: &[V3],
+    s: f64,
+    open_see_through: bool,
+) -> Result<Fill, String> {
     let s = s.max(0.5);
     let mut mn = seeds[0];
     let mut mx = seeds[0];
@@ -340,32 +330,33 @@ pub(crate) fn build_fill(brushes: &[Brush], alive: &[bool], seeds: &[V3], s: f64
 
     let mut solid = Cells::default();
     for (i, b) in brushes.iter().enumerate() {
-        if alive[i] && b.geo.faces >= 4 && b.blocking() {
+        if alive[i] && b.geo.faces >= 4 && b.blocking() && !(open_see_through && b.see_through()) {
             rasterize(&grid, b, &mut solid);
         }
     }
 
     // seeds (nudged to the nearest non-solid voxel within 2 cells)
-    let mut air = Cells::default();
-    let mut stack: Vec<C3> = Vec::new();
-    let mut seeded = 0;
-    for p in seeds {
-        let c = grid.cell_of(*p);
-        let mut found = None;
-        'search: for r in 0..=2i32 {
+    let nudge = |p: V3, reach: i32, solid: &Cells| -> Option<C3> {
+        let c = grid.cell_of(p);
+        for r in 0..=reach {
             for dz in -r..=r {
                 for dy in -r..=r {
                     for dx in -r..=r {
                         let n = (c.0 + dx, c.1 + dy, c.2 + dz);
                         if grid.interior(n) && !solid.get(n) {
-                            found = Some(n);
-                            break 'search;
+                            return Some(n);
                         }
                     }
                 }
             }
         }
-        if let Some(n) = found {
+        None
+    };
+    let mut air = Cells::default();
+    let mut stack: Vec<C3> = Vec::new();
+    let mut seeded = 0;
+    for p in seeds {
+        if let Some(n) = nudge(*p, 2, &solid) {
             if air.set(n) {
                 stack.push(n);
             }
@@ -398,27 +389,75 @@ pub(crate) fn build_fill(brushes: &[Brush], alive: &[bool], seeds: &[V3], s: f64
             frontier.push(c);
         }
     }
-    Ok(Fill { grid, air, frontier })
+
+    // extra seeds: each one may add a sealed pocket the first fill could not reach
+    let (mut accepted, mut rejected_n) = (0usize, 0usize);
+    let mut rejected = Cells::default();
+    let mut tried = Cells::default();
+    for p in extra {
+        if rejected_n + accepted > 4000 {
+            break;
+        }
+        let Some(n) = nudge(*p, 1, &solid) else { continue };
+        if air.get(n) || rejected.get(n) || !tried.set(n) {
+            continue;
+        }
+        match flood_pocket(&grid, &solid, n) {
+            Ok(cells) => {
+                accepted += 1;
+                for c in cells {
+                    if !air.set(c) {
+                        continue;
+                    }
+                    if DIRS.iter().any(|d| solid.get((c.0 + d.0, c.1 + d.1, c.2 + d.2))) {
+                        frontier.push(c);
+                    }
+                }
+            }
+            Err(visited) => {
+                rejected_n += 1;
+                for c in visited {
+                    rejected.set(c);
+                }
+            }
+        }
+    }
+    Ok(Fill { grid, air, solid, frontier, extra_accepted: accepted, extra_rejected: rejected_n })
 }
 
-fn void_pass(
-    brushes: &[Brush],
-    alive: &mut [bool],
-    seeds: &[V3],
-    opts: &Options,
-    rep: &mut Report,
-) {
-    let fill = match build_fill(brushes, alive, seeds, opts.voxel) {
+/// Fill for a whole VMF: spawns/teleports/sky cameras as primary seeds, entities as extra seeds, glass held
+/// open. If the map does not seal with glass open (a window to the void), retry with glass closed.
+pub(crate) fn fill_vmf(vmf: &Vmf, brushes: &[Brush], alive: &[bool], s: f64) -> Result<Fill, String> {
+    let seeds = fill_seeds(vmf);
+    let extra = vmf.extra_seeds();
+    match build_fill_ex(brushes, alive, &seeds, &extra, s, true) {
+        Ok(f) => Ok(f),
+        Err(_) => build_fill_ex(brushes, alive, &seeds, &extra, s, false),
+    }
+}
+
+fn void_pass(vmf: &Vmf, brushes: &[Brush], alive: &mut [bool], opts: &Options, rep: &mut Report) {
+    let fill = match fill_vmf(vmf, brushes, alive, opts.voxel) {
         Ok(f) => f,
         Err(e) => {
             rep.notes.push(format!("void pass skipped: {e}"));
             return;
         }
     };
-    let Fill { grid, air, mut frontier } = fill;
-    let s = grid.s;
+    if fill.extra_accepted + fill.extra_rejected > 0 {
+        rep.notes.push(format!(
+            "playable space: {} extra sealed pockets found from entities (lights, props, cubemaps); {} entity points were outside the map and ignored",
+            fill.extra_accepted, fill.extra_rejected
+        ));
+    }
+    let s = fill.grid.s;
+    let grid = &fill.grid;
+    let air = &fill.air;
+    let solid = &fill.solid;
+    let mut frontier = fill.frontier.clone();
 
-    // dilate reachable air through solid by void_depth (preserves wall thickness)
+    // Dilate the playable air *through solid cells only*, void_depth units deep. (Spreading through empty
+    // cells too would carry the margin through thin walls into the void outside and keep everything there.)
     let mut near = Cells::default();
     let layers = (opts.void_depth / s).ceil() as usize;
     for _ in 0..layers {
@@ -426,7 +465,7 @@ fn void_pass(
         for c in &frontier {
             for d in DIRS {
                 let nb = (c.0 + d.0, c.1 + d.1, c.2 + d.2);
-                if !air.get(nb) && near.set(nb) {
+                if !air.get(nb) && solid.get(nb) && near.set(nb) {
                     next.push(nb);
                 }
             }
@@ -444,18 +483,27 @@ fn void_pass(
         }
         let pad = v3(2.0 * s, 2.0 * s, 2.0 * s);
         let (lo, hi) = (grid.cell_of(b.geo.min - pad), grid.cell_of(b.geo.max + pad));
-        let mut keep = false;
+        let (mut touches, mut inside_wall) = (false, false);
         'scan: for z in lo.2..=hi.2 {
             for y in lo.1..=hi.1 {
                 for x in lo.0..=hi.0 {
                     let c = (x, y, z);
-                    if (air.get(c) || near.get(c)) && grid.hits(b, grid.center(c), s) {
-                        keep = true;
-                        break 'scan;
+                    let a = air.get(c);
+                    let n = near.get(c);
+                    if (a || n) && grid.hits(b, grid.center(c), s) {
+                        if a {
+                            touches = true;
+                            break 'scan;
+                        }
+                        inside_wall = true;
                     }
                 }
             }
         }
+        // A brush that only has nodraw faces is invisible; the only reason to keep it is that players or
+        // bullets can touch it, i.e. it borders playable air. Wall thickness behind a visible face is not
+        // its job (CS2 has no VIS, so nodraw filler has no other purpose).
+        let keep = touches || (inside_wall && !b.all_nodraw());
         if !keep {
             alive[i] = false;
             rep.removed.push((b.id.clone(), Reason::Void));
@@ -463,16 +511,13 @@ fn void_pass(
     }
 
     if opts.cull_faces {
+        let index = Index::new(brushes, alive, |b| b.blocking() && !b.disp && !b.see_through());
         for (i, b) in brushes.iter().enumerate() {
             if !alive[i] || !b.world || b.disp {
                 continue;
             }
-            for (si, pl) in b.planes.iter().enumerate() {
-                let poly = &b.geo.polys[si];
-                if poly.len() < 3 || b.materials[si].to_ascii_lowercase().starts_with("tools/") {
-                    continue;
-                }
-                if !side_exposed(&grid, &air, pl, poly) {
+            for si in 0..b.planes.len() {
+                if face_hidden(&fill, &index, brushes, alive, i, si) {
                     rep.culled.push((b.id.clone(), si));
                 }
             }
@@ -480,13 +525,135 @@ fn void_pass(
     }
 }
 
-// ---------- pass 3: buried nodraw ----------
+// ---------- hidden-face test ----------
+
+/// Brushes bucketed in a coarse hash so point-in-brush queries only look at nearby candidates.
+pub(crate) struct Index {
+    m: HashMap<(i64, i64, i64), Vec<usize>>,
+}
 
 const CELL: f64 = 256.0;
 
 fn cell_key(p: V3) -> (i64, i64, i64) {
     ((p.x / CELL).floor() as i64, (p.y / CELL).floor() as i64, (p.z / CELL).floor() as i64)
 }
+
+impl Index {
+    pub(crate) fn new(brushes: &[Brush], alive: &[bool], keep: impl Fn(&Brush) -> bool) -> Index {
+        let mut m: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+        for (i, b) in brushes.iter().enumerate() {
+            if !alive[i] || b.geo.faces < 4 || !keep(b) {
+                continue;
+            }
+            let (a, c) = (cell_key(b.geo.min), cell_key(b.geo.max));
+            for x in a.0..=c.0 {
+                for y in a.1..=c.1 {
+                    for z in a.2..=c.2 {
+                        m.entry((x, y, z)).or_default().push(i);
+                    }
+                }
+            }
+        }
+        Index { m }
+    }
+
+    /// Is `p` inside an indexed brush other than `skip`?
+    pub(crate) fn covered(&self, brushes: &[Brush], alive: &[bool], p: V3, skip: usize) -> bool {
+        self.m.get(&cell_key(p)).map_or(false, |c| {
+            c.iter().any(|&j| {
+                let g = &brushes[j].geo;
+                j != skip
+                    && alive[j]
+                    && g.min.x - 0.01 <= p.x && p.x <= g.max.x + 0.01
+                    && g.min.y - 0.01 <= p.y && p.y <= g.max.y + 0.01
+                    && g.min.z - 0.01 <= p.z && p.z <= g.max.z + 0.01
+                    && contains(&brushes[j].planes, p, 0.01)
+            })
+        })
+    }
+}
+
+/// Sample points across a face polygon (centroid, corners pulled in, and a grid in between).
+fn face_samples(pl: &crate::geom::Plane, poly: &[V3]) -> Vec<V3> {
+    let c = poly.iter().fold(v3(0.0, 0.0, 0.0), |a, v| a + *v) / poly.len() as f64;
+    let up = if pl.n.z.abs() < 0.9 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) };
+    let u = pl.n.cross(up).norm();
+    let v = pl.n.cross(u);
+    let (mut u0, mut u1, mut v0, mut v1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for p in poly {
+        let d = *p - c;
+        u0 = u0.min(d.dot(u));
+        u1 = u1.max(d.dot(u));
+        v0 = v0.min(d.dot(v));
+        v1 = v1.max(d.dot(v));
+    }
+    let inside = |p: V3| {
+        let (mut pos, mut neg) = (false, false);
+        for k in 0..poly.len() {
+            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+            let t = (b - a).cross(p - a).dot(pl.n);
+            if t > 1e-6 { pos = true }
+            if t < -1e-6 { neg = true }
+        }
+        !(pos && neg)
+    };
+    let steps = |lo: f64, hi: f64| (((hi - lo) / 24.0).ceil() as usize).clamp(1, 16);
+    let (nu, nv) = (steps(u0, u1), steps(v0, v1));
+    let mut out = vec![c];
+    for p in poly {
+        let to_c = c - *p;
+        let l = to_c.len();
+        out.push(if l > 2.0 { *p + to_c / l } else { c });
+    }
+    for i in 0..=nu {
+        for j in 0..=nv {
+            let p = c + u * (u0 + (u1 - u0) * (i as f64 / nu as f64)) + v * (v0 + (v1 - v0) * (j as f64 / nv as f64));
+            if inside(p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Is side `si` of brush `bi` certain to be invisible and untouchable from playable space?
+///
+/// A side is hidden only when *every* sample just outside it is either inside another opaque brush
+/// (buried: exact test, independent of the voxel size, so narrow gaps between railings or trim keep
+/// their faces) or in empty space the playable air provably cannot reach (an unreached, non-solid cell
+/// with no air within a few cells). Anything uncertain stays visible.
+pub(crate) fn face_hidden(fill: &Fill, index: &Index, brushes: &[Brush], alive: &[bool], bi: usize, si: usize) -> bool {
+    let b = &brushes[bi];
+    let pl = &b.planes[si];
+    let poly = &b.geo.polys[si];
+    if poly.len() < 3 || b.materials[si].to_ascii_lowercase().starts_with("tools/") {
+        return false;
+    }
+    let g = &fill.grid;
+    let reach = 3;
+    for p in face_samples(pl, poly) {
+        let q = p + pl.n * 0.5;
+        if index.covered(brushes, alive, q, bi) {
+            continue;
+        }
+        let c = g.cell_of(q);
+        if !g.interior(c) || fill.solid.get(c) || fill.air.get(c) {
+            return false;
+        }
+        for dz in -reach..=reach {
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    if fill.air.get((c.0 + dx, c.1 + dy, c.2 + dz)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+// ---------- pass 3: buried nodraw ----------
 
 fn buried_pass(brushes: &[Brush], alive: &mut [bool], rep: &mut Report) {
     let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
@@ -553,13 +720,10 @@ pub fn analyze(vmf: &Vmf, opts: &Options) -> Report {
         tumor_pass(&brushes, &mut alive, opts, &mut rep);
     }
     if opts.void {
-        let spawns = vmf.spawns();
-        let mut seeds = spawns.clone();
-        seeds.extend(vmf.sky_cameras());
-        if spawns.is_empty() {
+        if vmf.spawns().is_empty() {
             rep.notes.push("void pass skipped: no info_player_* entities found to seed the flood fill".into());
         } else {
-            void_pass(&brushes, &mut alive, &seeds, opts, &mut rep);
+            void_pass(vmf, &brushes, &mut alive, opts, &mut rep);
         }
     }
     if opts.buried {
@@ -594,8 +758,10 @@ mod tests {
         let v = Vmf::parse(&run("")).unwrap();
         let r = analyze(&v, &Options::default());
         assert_eq!(r.count(Reason::Tumor), 2);
-        assert_eq!(r.count(Reason::Void), 2);
-        assert_eq!(r.count(Reason::Buried), 1);
+        // far brush, brush 500u behind the wall, and the nodraw filler buried in the floor (it has no
+        // contact with playable air, so the void pass takes it before the buried pass sees it)
+        assert_eq!(r.count(Reason::Void), 3);
+        assert_eq!(r.count(Reason::Buried), 0);
     }
 
     #[test]
@@ -627,7 +793,7 @@ mod tests_cull {
         let o = Options { voxel: 4.0, ..Options::default() };
         let r = analyze(&v, &o);
         assert!(r.notes.iter().all(|n| !n.contains("voxel size raised")));
-        assert_eq!(r.count(Reason::Void), 2);
+        assert_eq!(r.count(Reason::Void), 3);
     }
 
     #[test]
@@ -707,34 +873,202 @@ pub(crate) fn fill_seeds(vmf: &Vmf) -> Vec<V3> {
     seeds
 }
 
-/// Retexture every world side that no playable air can see to nodraw. Runs on its own fill so it can be
-/// used after geometry was changed (the side indexes of a trimmed or split brush are different).
-/// Returns the number of sides changed.
-pub fn cull_faces(vmf: &mut Vmf, voxel: f64) -> Result<usize, String> {
-    let seeds = fill_seeds(vmf);
+/// Result of the standalone face cull.
+#[derive(Default, Debug)]
+pub struct CullResult {
+    /// Sides set to nodraw.
+    pub faces: usize,
+    /// Brushes that ended up all-nodraw with no contact with playable air, and were deleted.
+    pub removed: usize,
+}
+
+/// Retexture every world side that provably nothing can see to nodraw, then delete brushes that are left
+/// with nothing but nodraw faces and do not border playable air. Runs on its own fill so it can be used
+/// after geometry was changed (the side indexes of a trimmed or split brush are different).
+pub fn cull_faces(vmf: &mut Vmf, voxel: f64) -> Result<CullResult, String> {
     if vmf.spawns().is_empty() {
         return Err("face cull needs info_player_* spawns".into());
     }
     let brushes = vmf.brushes();
     let alive = vec![true; brushes.len()];
-    let fill = build_fill(&brushes, &alive, &seeds, voxel)?;
+    let fill = fill_vmf(vmf, &brushes, &alive, voxel)?;
+    let index = Index::new(&brushes, &alive, |b| b.blocking() && !b.disp && !b.see_through());
     let mut culled: Vec<(String, usize)> = Vec::new();
-    for b in brushes.iter() {
+    let mut doomed: HashSet<String> = HashSet::new();
+    for (i, b) in brushes.iter().enumerate() {
         if !b.world || b.disp || b.geo.faces < 4 {
             continue;
         }
-        for (si, pl) in b.planes.iter().enumerate() {
-            let poly = &b.geo.polys[si];
-            if poly.len() < 3 || b.materials[si].to_ascii_lowercase().starts_with("tools/") {
-                continue;
-            }
-            if !side_exposed(&fill.grid, &fill.air, pl, poly) {
+        let mut hidden = vec![false; b.planes.len()];
+        for si in 0..b.planes.len() {
+            if face_hidden(&fill, &index, &brushes, &alive, i, si) {
                 culled.push((b.id.clone(), si));
+                hidden[si] = true;
             }
         }
+        // would every side be nodraw/tool afterwards, and does it stay away from playable air?
+        let all_dead = b.planes.iter().enumerate().all(|(si, _)| {
+            hidden[si] || b.geo.polys[si].is_empty() || b.materials[si].eq_ignore_ascii_case(crate::vmf::NODRAW)
+        });
+        if all_dead && b.blocking() && !fill.touches_air(b) {
+            doomed.insert(b.id.clone());
+        }
     }
+    let mut res = CullResult::default();
     for (id, si) in &culled {
-        vmf.set_side_material(id, *si, "TOOLS/TOOLSNODRAW");
+        if !doomed.contains(id) {
+            vmf.set_side_material(id, *si, "TOOLS/TOOLSNODRAW");
+            res.faces += 1;
+        }
     }
-    Ok(culled.len())
+    res.removed = vmf.remove_world_solids(&doomed);
+    Ok(res)
+}
+
+#[cfg(test)]
+mod tests_robust {
+    use super::*;
+
+    fn solid(id: u32, lo: [f64; 3], hi: [f64; 3], mat: &str) -> String {
+        let f = |q: [f64; 3]| format!("({} {} {})", q[0], q[1], q[2]);
+        let faces: [[[f64; 3]; 3]; 6] = [
+            [[lo[0], hi[1], hi[2]], [hi[0], hi[1], hi[2]], [hi[0], lo[1], hi[2]]],
+            [[lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]], [hi[0], hi[1], lo[2]]],
+            [[lo[0], hi[1], hi[2]], [lo[0], lo[1], hi[2]], [lo[0], lo[1], lo[2]]],
+            [[hi[0], hi[1], lo[2]], [hi[0], lo[1], lo[2]], [hi[0], lo[1], hi[2]]],
+            [[hi[0], lo[1], lo[2]], [lo[0], lo[1], lo[2]], [lo[0], lo[1], hi[2]]],
+            [[hi[0], hi[1], hi[2]], [lo[0], hi[1], hi[2]], [lo[0], hi[1], lo[2]]],
+        ];
+        let mut s = format!("solid\n{{\n\"id\" \"{id}\"\n");
+        for (k, t) in faces.iter().enumerate() {
+            s += &format!(
+                "side\n{{\n\"id\" \"{}\"\n\"plane\" \"{} {} {}\"\n\"material\" \"{mat}\"\n\"uaxis\" \"[1 0 0 0] 0.25\"\n\"vaxis\" \"[0 -1 0 0] 0.25\"\n}}\n",
+                id * 10 + k as u32, f(t[0]), f(t[1]), f(t[2])
+            );
+        }
+        s + "}\n"
+    }
+
+    /// Sealed 512^3 room, 32-thick walls, spawn inside; `world` extra brushes, `ents` extra entities.
+    fn room(world: &str, ents: &str) -> Vmf {
+        room_with(&solid(13, [512., -32., 0.], [544., 544., 512.], "dev/w"), world, ents)
+    }
+
+    fn room_with(east: &str, world: &str, ents: &str) -> Vmf {
+        let mut t = String::from("world\n{\n\"id\" \"1\"\n\"classname\" \"worldspawn\"\n");
+        t += &solid(10, [-32., -32., -32.], [544., 544., 0.], "dev/floor");
+        t += &solid(11, [-32., -32., 512.], [544., 544., 544.], "dev/ceil");
+        t += &solid(12, [-32., -32., 0.], [0., 544., 512.], "dev/w");
+        t += east;
+        t += &solid(14, [0., -32., 0.], [512., 0., 512.], "dev/w");
+        t += &solid(15, [0., 512., 0.], [512., 544., 512.], "dev/w");
+        t += world;
+        t += "}\nentity\n{\n\"id\" \"2\"\n\"classname\" \"info_player_terrorist\"\n\"origin\" \"256 256 32\"\n}\n";
+        t += ents;
+        Vmf::parse(&t).unwrap()
+    }
+
+    fn removed(r: &Report, id: &str) -> bool {
+        r.removed.iter().any(|(i, _)| i == id)
+    }
+
+    fn opts() -> Options {
+        Options { voxel: 8.0, ..Options::default() }
+    }
+
+    #[test]
+    fn brush_floating_just_outside_the_wall_is_void_not_kept_by_depth_spill() {
+        // 16u of empty space between the wall and the brush: nothing inside can see it
+        let v = room(&solid(20, [-120., 100., 0.], [-80., 200., 100.], "dev/ext"), "");
+        let r = analyze(&v, &opts());
+        assert!(removed(&r, "20"), "{:?}", r.removed);
+    }
+
+    #[test]
+    fn nodraw_filler_glued_to_the_outside_of_a_wall_goes_but_visible_backing_stays() {
+        let v = room(
+            &(solid(21, [-96., 100., 0.], [-32., 200., 100.], "tools/toolsnodraw") + &solid(22, [-96., 300., 0.], [-32., 400., 100.], "dev/brick")),
+            "",
+        );
+        let r = analyze(&v, &opts());
+        assert!(removed(&r, "21"), "nodraw filler is invisible and untouchable");
+        assert!(!removed(&r, "22"), "visible brush within wall depth is kept");
+    }
+
+    #[test]
+    fn nodraw_invisible_wall_that_borders_playable_air_is_kept() {
+        let v = room(&solid(23, [100., 100., 0.], [110., 400., 200.], "tools/toolsnodraw"), "");
+        let r = analyze(&v, &opts());
+        assert!(!removed(&r, "23"), "players collide with it");
+    }
+
+    #[test]
+    fn scenery_seen_through_a_window_is_kept() {
+        // east wall with a glass window; a building stands outside inside a sealed sky box
+        let mut east = solid(50, [512., -32., 0.], [544., 100., 512.], "dev/w");
+        east += &solid(51, [512., 400., 0.], [544., 544., 512.], "dev/w");
+        east += &solid(52, [512., 100., 0.], [544., 400., 100.], "dev/w");
+        east += &solid(53, [512., 100., 400.], [544., 400., 512.], "dev/w");
+        east += &solid(54, [512., 100., 100.], [528., 400., 400.], "glass/glasswindow001a");
+        let mut w = solid(31, [700., 100., 0.], [900., 400., 300.], "dev/building");
+        w += &solid(40, [-200., -200., -200.], [1200., 1200., -168.], "tools/toolsskybox");
+        w += &solid(41, [-200., -200., 900.], [1200., 1200., 932.], "tools/toolsskybox");
+        w += &solid(42, [-200., -200., -168.], [-168., 1200., 900.], "tools/toolsskybox");
+        w += &solid(43, [1168., -200., -168.], [1200., 1200., 900.], "tools/toolsskybox");
+        w += &solid(44, [-168., -200., -168.], [1168., -168., 900.], "tools/toolsskybox");
+        w += &solid(45, [-168., 1168., -168.], [1168., 1200., 900.], "tools/toolsskybox");
+        let v = room_with(&east, &w, "");
+        let r = analyze(&v, &opts());
+        assert!(!removed(&r, "31"), "building behind glass is visible and must stay: {:?} {:?}", r.removed, r.notes);
+        // same map with the window bricked up: the building really is unreachable void? (it is inside the
+        // sealed sky box but nothing can see it)
+        let bricked = east.replace("glass/glasswindow001a", "dev/w");
+        let r2 = analyze(&room_with(&bricked, &w, ""), &opts());
+        assert!(removed(&r2, "31"), "{:?}", r2.removed);
+    }
+
+    #[test]
+    fn pocket_reached_only_by_a_trigger_is_kept_when_an_entity_marks_it() {
+        // second sealed room 2000u away with no spawn or teleport destination in it, but a light and a prop
+        let x0 = 2000.0;
+        let mut w = String::new();
+        w += &solid(60, [x0 - 32., -32., -32.], [x0 + 544., 544., 0.], "dev/floor");
+        w += &solid(61, [x0 - 32., -32., 512.], [x0 + 544., 544., 544.], "dev/ceil");
+        w += &solid(62, [x0 - 32., -32., 0.], [x0, 544., 512.], "dev/w");
+        w += &solid(63, [x0 + 512., -32., 0.], [x0 + 544., 544., 512.], "dev/w");
+        w += &solid(64, [x0, -32., 0.], [x0 + 512., 0., 512.], "dev/w");
+        w += &solid(65, [x0, 512., 0.], [x0 + 512., 544., 512.], "dev/w");
+        let lit = "entity\n{\n\"id\" \"9\"\n\"classname\" \"light\"\n\"origin\" \"2256 256 400\"\n}\n";
+        let with = analyze(&room(&w, lit), &opts());
+        let without = analyze(&room(&w, ""), &opts());
+        for id in ["60", "61", "62", "63", "64", "65"] {
+            assert!(!removed(&with, id), "{id} must stay when a light marks the room: {:?}", with.removed);
+        }
+        assert!(removed(&without, "60"), "unmarked, unreachable room is void");
+    }
+
+    #[test]
+    fn entity_outside_the_map_does_not_open_the_void() {
+        let stray = "entity\n{\n\"id\" \"9\"\n\"classname\" \"prop_static\"\n\"origin\" \"-300 -300 300\"\n}\n";
+        let v = room(&solid(20, [-600., 0., 0.], [-500., 100., 100.], "dev/ext"), stray);
+        let r = analyze(&v, &opts());
+        assert!(removed(&r, "20"), "{:?} {:?}", r.removed, r.notes);
+    }
+
+    #[test]
+    fn narrow_gap_faces_are_not_culled_but_buried_ones_are() {
+        // two railing bars 4u apart: the faces that look into the gap are visible from above
+        let bars = solid(70, [100., 100., 0.], [104., 300., 60.], "dev/bar") + &solid(71, [108., 100., 0.], [112., 300., 60.], "dev/bar");
+        let mut v = room(&bars, "");
+        let res = cull_faces(&mut v, 4.0).unwrap();
+        let bs = v.brushes();
+        for id in ["70", "71"] {
+            let b = bs.iter().find(|b| b.id == id).unwrap();
+            let nd = b.materials.iter().filter(|m| m.eq_ignore_ascii_case("tools/toolsnodraw")).count();
+            // only the bottom (resting on the floor) may be hidden
+            assert!(nd <= 1, "bar {id}: {:?}", b.materials);
+        }
+        // the floor's underside and the walls' outer faces are buried / unreachable -> hidden
+        assert!(res.faces >= 3, "{res:?}");
+    }
 }

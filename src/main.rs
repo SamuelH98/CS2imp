@@ -49,7 +49,7 @@ USAGE:
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
              [--width 4096] [--yaw 0] [--hdr] [--no-cross]
-  cs2imp probes <in.vmf> [-o out.vmf] [--probe-size 1024] [--max-probes 128] [--voxel 16] [--dry-run]
+  cs2imp probes <in.vmf> [-o out.vmf] [--probe-size 1024] [--max-probes 64] [--voxel 16] [--dry-run]
   cs2imp lighting <in.vmf> [-o out.vmf] [--sky-vmat materials/skybox/x.vmat] [--sun-scale 0.01] [--no-fog] [--dry-run]
   cs2imp inspect <in.vmf>
   cs2imp init-config [tools.cfg]
@@ -147,8 +147,8 @@ fn cmd_clean(a: &Args) -> Result<(), String> {
         for (id, pieces, cuts) in sr.shrunk.iter().take(20) {
             println!("    brush {id}: {pieces} piece(s), {cuts} cut(s)");
         }
-        let n = clean::cull_faces(&mut v, opts.voxel.min(4.0))?;
-        println!("  face cull: {n} hidden faces set to nodraw");
+        let r = clean::cull_faces(&mut v, opts.voxel.min(4.0))?;
+        println!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed", r.faces, r.removed);
     }
     let after = report::stats(&v);
     report::print_report(&rep);

@@ -31,10 +31,10 @@ Needs Rust. The window uses `eframe`/`egui` and `rfd`. On Linux install `libgtk-
 |---|---|---|
 | Skybox missing or wrong | `sky`, on by default in `import` | Reads the 6 VTF faces (from the BSP's embedded files, or loose folders), works out each face's rotation/flip by matching pixels along the shared cube edges, writes a seamless equirect panorama + h-cross cubemap + a `sky.vfx` `.vmat`. |
 | Sun, ambient, fog lost | `lighting`, on by default | `light_environment` gets CS2 keys (`color`, `brightness`, `skytexture` → new `env_sky`); `env_fog_controller` → `env_gradient_fog`. Original S1 keys are kept. |
-| No cubemaps / probes | `probes`, on by default | Tiles the sealed playable air with `env_combined_light_probe_volume` (`box_mins/box_maxs`). |
+| No cubemaps / probes | `probes`, on by default | One `env_combined_light_probe_volume` per room at the map's own `env_cubemap` points (thinned), gaps filled by farthest-point sampling. Air is split by walking distance: no box reaches through a wall and boxes do not overlap. |
 | Faces that run into the void | `--trim` | Clips brushes that cross the playable region's padded bounding box with an axis-aligned plane (stays convex; new face is nodraw). |
-| Buried leftover brushes | `clean` (default) | Flood-fills playable air from spawns **and `info_teleport_destination`s**; removes brushes with no air near them. |
-| Nodraw / hidden faces | `--cull-faces` | Retextures faces that never touch playable air to nodraw. |
+| Buried leftover brushes | `clean` (default) | Flood-fills playable air from spawns, teleport destinations and every sealed pocket marked by a light, prop, item or cubemap; glass and fences count as open. Removes brushes no playable space can see. Nodraw-only brushes survive only if they border playable air (CS2 has no VIS). |
+| Nodraw / hidden faces | `--cull-faces` | Sets a face to nodraw only when every sample just outside it is inside another opaque brush or in space the air cannot reach (exact test, railing gaps keep their faces), then deletes brushes left with only nodraw that do not border air. |
 | Brush entities in the wrong place | decompiler (always) | A compiled brush entity with an origin brush stores its geometry relative to its `origin`. The decompiler now moves it back (texture shift compensated) and rebuilds the `TOOLS/TOOLSORIGIN` brush, so triggers, doors and rotators land where they were instead of at the world origin. |
 | Slivers, degenerate brushes | `clean` (default) | Thresholds `--min-volume`, `--min-thickness`. |
 

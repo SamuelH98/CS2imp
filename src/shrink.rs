@@ -10,7 +10,7 @@
 //! that borders two rooms, a wall with a buried middle), it is split and the unseen stretch is dropped,
 //! so the cut can follow the exposure instead of only the outer bounding box.
 
-use crate::clean::{build_fill, fill_seeds, Fill, C3};
+use crate::clean::{fill_vmf, Fill, C3};
 use crate::geom::{v3, V3};
 use crate::kv::Node;
 use crate::trim::{max_id, trim_solid};
@@ -205,11 +205,10 @@ pub fn run(vmf: &mut Vmf, o: &ShrinkOptions) -> Result<ShrinkReport, String> {
     if vmf.spawns().is_empty() {
         return Err("shrink needs info_player_* spawns to find the playable space".into());
     }
-    let seeds = fill_seeds(vmf);
     let fill = {
         let brushes = vmf.brushes();
         let alive = vec![true; brushes.len()];
-        build_fill(&brushes, &alive, &seeds, o.voxel)?
+        fill_vmf(vmf, &brushes, &alive, o.voxel)?
     };
     let idx = FrontierIndex::new(&fill);
     let mut next_id = vmf.roots.iter().map(max_id).max().unwrap_or(0) + 1;

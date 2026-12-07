@@ -356,6 +356,37 @@ fn import_materials(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, 
     Ok(todo.into_iter().filter(|m| !vmat_of(m).exists()).collect())
 }
 
+/// Source 1 tool textures that have no CS2 counterpart but still end up on imported meshes. `toolsorigin`
+/// is the pivot cube of brush entities (doors, rotators): without a material it shows as Invalid Material.
+/// Prefer a copy of CS2's own nodraw material (invisible); otherwise write a minimal one.
+fn tool_stubs(say: &Reporter, cs2: &Path, addon_content: &Path, vmf: &Path) {
+    let uses_origin = fs::read_to_string(vmf).map_or(false, |t| t.to_ascii_lowercase().contains("tools/toolsorigin"));
+    if !uses_origin {
+        return;
+    }
+    let dest = addon_content.join("materials/tools/toolsorigin.vmat");
+    if dest.exists() {
+        return;
+    }
+    let nodraw = ["content/csgo/materials/tools/toolsnodraw.vmat", "content/core/materials/tools/toolsnodraw.vmat"]
+        .iter()
+        .find_map(|r| fs::read_to_string(cs2.join(r)).ok());
+    let (text, how) = match nodraw {
+        Some(t) => (t, "copied from CS2's toolsnodraw"),
+        None => (
+            "// cs2imp: stand-in for the Source 1 origin-brush texture (pivot cube of brush entities)\nLayer0\n{\n\tshader \"generic.vfx\"\n\tF_TRANSLUCENT 1\n\tg_flOpacityScale 0.000\n\tTextureColor \"[0.000000 0.000000 0.000000 0.000000]\"\n}\n".to_string(),
+            "minimal invisible material; replace it with CS2's toolsnodraw if the pivot cubes show",
+        ),
+    };
+    if let Some(d) = dest.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    match fs::write(&dest, text) {
+        Ok(()) => say.line(format!("  wrote materials/tools/toolsorigin.vmat ({how})")),
+        Err(e) => say.line(format!("  could not write {}: {e}", dest.display())),
+    }
+}
+
 pub enum Input {
     Vmf(PathBuf),
     Bsp(PathBuf),
@@ -428,7 +459,9 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             if cfg.builtin_decompiler() {
                 say.line(format!("> built-in decompiler: {} -> {}", p.display(), vmf_path.display()));
                 if !a.dry_run {
-                    let d = crate::decompile::decompile(&bytes, &a.map)?;
+                    // vbsp names its cubemap-patched material copies after the BSP file, which can differ from the addon name
+                    let bsp_name = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| a.map.clone());
+                    let d = crate::decompile::decompile(&bytes, &bsp_name)?;
                     fs::write(&vmf_path, &d.vmf).map_err(|e| format!("cannot write {}: {e}", vmf_path.display()))?;
                     let st = &d.stats;
                     say.line(format!(
@@ -462,6 +495,19 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     let mut vmf = Vmf::parse(&text)?;
     let before = report::stats(&vmf);
     let mut sky_map: Option<String> = None;
+
+    // game files are needed early: which materials are glass / fences decides what counts as a wall
+    let (files, file_notes) = crate::assets::Files::open(a.s1src.as_deref(), bsp_pak.clone());
+    for n in file_notes {
+        say.line(n);
+    }
+    {
+        let st = crate::assets::see_through_materials(&files, &crate::assets::wanted(&vmf).materials);
+        if !st.is_empty() {
+            say.line(format!("  {} see-through materials (glass, fences, grates) will not count as walls", st.len()));
+        }
+        crate::vmf::set_see_through(st);
+    }
 
     say.step(2, STEPS, "Cleaning up geometry");
     if a.split_skybox {
@@ -509,7 +555,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
                 Err(e) => say.line(format!("  shrink skipped: {e}")),
             }
             match clean::cull_faces(&mut vmf, a.opts.voxel.min(4.0)) {
-                Ok(n) => say.line(format!("  face cull: {n} hidden faces set to nodraw")),
+                Ok(r) => say.line(format!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed", r.faces, r.removed)),
                 Err(e) => say.line(format!("  face cull skipped: {e}")),
             }
         }
@@ -519,10 +565,6 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
 
     let mut map_vmts: Vec<String> = vec![];
     {
-        let (files, notes) = crate::assets::Files::open(a.s1src.as_deref(), bsp_pak.clone());
-        for n in notes {
-            say.line(n);
-        }
         let want = crate::assets::wanted(&vmf);
         let sum = crate::assets::extract(&files, &want, vmf.skyname().as_deref(), &a.s1content);
         map_vmts = sum.vmts.clone();
@@ -533,6 +575,9 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             want.models.len()
         ));
         if !sum.missing_materials.is_empty() {
+            let rp = work_dir.join(format!("{}.missing_materials.txt", a.map));
+            let _ = fs::write(&rp, sum.missing_materials.join("\n") + "\n");
+            say.line(format!("  full list of missing materials: {}", rp.display()));
             say.line(format!("  {} materials not found in the game files (they will import as missing): {}", sum.missing_materials.len(), sum.missing_materials.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
         }
         if !sum.missing_models.is_empty() {
@@ -622,6 +667,8 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             Err(e) => say.line(format!("  materials: conversion failed: {e}")),
         }
     }
+
+    tool_stubs(&say, &a.cs2game, &addon_content, &vmf_path);
 
     say.step(5, STEPS, "Done");
     say.line(format!("  raw VMF kept at {}", raw_path.display()));

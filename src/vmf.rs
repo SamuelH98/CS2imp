@@ -21,6 +21,32 @@ const NON_BLOCKING: &[&str] = &[
     "tools/toolsblockbullets",
 ];
 
+/// Materials a player sees through. Flood fills treat brushes made only of these as open, so scenery
+/// visible through windows and fences is kept (it would otherwise look like unreachable void).
+const SEE_THROUGH_WORDS: &[&str] = &[
+    "glass", "window", "fence", "chainlink", "chain_link", "grate", "grill", "cage", "bars", "wire", "railing", "lattice", "mesh",
+];
+
+fn extra_see_through() -> &'static std::sync::RwLock<HashSet<String>> {
+    static S: std::sync::OnceLock<std::sync::RwLock<HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| std::sync::RwLock::new(HashSet::new()))
+}
+
+/// Register materials (lowercase, no extension) known to be translucent / alpha-tested from their VMTs.
+pub fn set_see_through(mats: impl IntoIterator<Item = String>) {
+    if let Ok(mut w) = extra_see_through().write() {
+        *w = mats.into_iter().map(|m| m.to_ascii_lowercase()).collect();
+    }
+}
+
+pub fn is_see_through(m: &str) -> bool {
+    let l = m.to_ascii_lowercase();
+    if l.starts_with("tools/") {
+        return false;
+    }
+    SEE_THROUGH_WORDS.iter().any(|w| l.contains(w)) || extra_see_through().read().map_or(false, |s| s.contains(&l))
+}
+
 pub struct Brush {
     pub id: String,
     pub world: bool,
@@ -38,6 +64,11 @@ impl Brush {
     }
     pub fn nodraw_sides(&self) -> usize {
         self.materials.iter().filter(|m| m.eq_ignore_ascii_case(NODRAW)).count()
+    }
+    /// Every visible side is glass / fence / grate: light and sight pass through it.
+    pub fn see_through(&self) -> bool {
+        let vis: Vec<&String> = self.materials.iter().filter(|m| !m.to_ascii_lowercase().starts_with("tools/")).collect();
+        !vis.is_empty() && vis.iter().all(|m| is_see_through(m))
     }
     /// Solid for flood-fill purposes: at least one side is not a non-blocking tool texture.
     pub fn blocking(&self) -> bool {
@@ -137,6 +168,27 @@ impl Vmf {
         let mut v = self.entity_origins("info_player_");
         v.extend(self.entity_origins("info_teleport_destination"));
         v
+    }
+
+    /// Extra points that are very likely playable space: lights, props, items, cubemaps, info targets.
+    /// They are only trusted when the space around them is sealed (see `build_fill_ex`), so one stray
+    /// entity outside the map cannot turn the whole void into "playable" air.
+    pub fn extra_seeds(&self) -> Vec<V3> {
+        const CLASSES: &[&str] = &[
+            "light", "info_target", "info_landmark", "weapon_", "item_", "ambient_generic", "env_cubemap",
+            "env_soundscape", "prop_physics", "prop_dynamic", "prop_static", "prop_door", "env_sprite",
+        ];
+        self.roots
+            .iter()
+            .filter(|n| n.name.eq_ignore_ascii_case("entity"))
+            .filter(|e| {
+                e.get("classname").map_or(false, |c| {
+                    let c = c.to_ascii_lowercase();
+                    c != "light_environment" && CLASSES.iter().any(|p| c.starts_with(p))
+                })
+            })
+            .filter_map(|e| e.get("origin").and_then(parse_origin))
+            .collect()
     }
 
     pub fn sky_cameras(&self) -> Vec<V3> {
