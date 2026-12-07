@@ -145,7 +145,7 @@ fn pump(r: impl Read, mut f: impl FnMut(String)) {
 
 /// `yes`: answer "y" to any confirmation prompt the tool shows (Valve's importer asks before importing
 /// from a game folder it does not recognise, then waits; with no input it gives up with exit code -1).
-fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option<&str>, ok: &[i32], dry: bool, yes: bool) -> Result<(), String> {
+fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option<&str>, ok: &[i32], dry: bool, yes: bool) -> Result<Vec<String>, String> {
     let args: Vec<String> = split_args(template).iter().map(|a| subst(a, vars)).collect();
     let Some((prog, rest)) = args.split_first() else {
         return Err("empty command template".into());
@@ -153,7 +153,7 @@ fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option
     let cwd = cwd.map(|c| subst(c, vars));
     say.line(format!("> {} {}{}", prog, rest.join(" "), cwd.as_ref().map(|c| format!("   (in {c})")).unwrap_or_default()));
     if dry {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut cmd = Command::new(prog);
     cmd.args(rest).stdin(if yes { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -203,14 +203,36 @@ fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option
     }
     let st = child.wait().map_err(|e| format!("'{prog}': {e}"))?;
     let code = st.code().unwrap_or(-1);
+    let last: Vec<String> = tail.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
     if (ok.is_empty() && st.success()) || ok.contains(&code) {
-        Ok(())
+        Ok(last)
     } else {
         let name = Path::new(prog).file_name().map_or(prog.clone(), |n| n.to_string_lossy().to_string());
-        let last: Vec<String> = tail.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
-        let said = if last.is_empty() { "It printed nothing before it stopped.".to_string() } else { format!("Its last output:\n{}", last.join("\n")) };
-        Err(format!("{name} stopped with exit code {code} (expected one of {ok:?}). {said}"))
+        Err(format!("{name} stopped with exit code {code} (expected one of {ok:?}). {}", last_output(&last)))
     }
+}
+
+fn last_output(last: &[String]) -> String {
+    if last.is_empty() {
+        "It printed nothing.".to_string()
+    } else {
+        format!("Its last output:\n{}", last.join("\n"))
+    }
+}
+
+/// True if a `.vmap` exists anywhere (shallowly) under `dir`.
+fn has_vmap(dir: &Path, depth: u32) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    fs::read_dir(dir).ok().into_iter().flatten().flatten().any(|e| {
+        let p = e.path();
+        if p.is_dir() {
+            has_vmap(&p, depth - 1)
+        } else {
+            p.extension().map_or(false, |x| x.eq_ignore_ascii_case("vmap"))
+        }
+    })
 }
 
 pub enum Input {
@@ -418,7 +440,15 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.step(5, STEPS, "Done");
         return Ok(());
     }
-    run(&say, &cfg.import, &vars, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
+    let said = run(&say, &cfg.import, &vars, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
+    // The importer can exit "successfully" without producing anything; never report that as done.
+    let game_addon = a.cs2game.join("game/csgo_addons").join(&a.addon);
+    if !has_vmap(&addon_content, 4) && !has_vmap(&game_addon, 4) {
+        return Err(format!(
+            "Valve's importer ran, but it didn't create a map (.vmap) for the addon, so there is nothing to open in Hammer yet. {}",
+            last_output(&said)
+        ));
+    }
     if let Some(name) = &sky_map {
         let mut v2 = vars.clone();
         v2.insert("map", name.clone());
@@ -472,6 +502,19 @@ mod tests {
         assert!(run(&say, tool, &vars, None, &[0], false, true).is_ok(), "answering y must satisfy the tool");
         let e = run(&say, tool, &vars, None, &[0], false, false).unwrap_err();
         assert!(e.contains("stopped with exit code 1"), "{e}");
+    }
+
+    #[test]
+    fn vmap_detection_looks_inside_the_addon() {
+        let dir = std::env::temp_dir().join(format!("cs2imp_vmap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("materials/skybox")).unwrap();
+        fs::write(dir.join("materials/skybox/sky.vmat"), "x").unwrap();
+        assert!(!has_vmap(&dir, 4), "materials alone are not a map");
+        fs::create_dir_all(dir.join("maps")).unwrap();
+        fs::write(dir.join("maps/kz.VMAP"), "x").unwrap();
+        assert!(has_vmap(&dir, 4));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

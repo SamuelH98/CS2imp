@@ -186,26 +186,43 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
             e
         }
     })?;
-    Ok(Outcome { addon_dir, imported: can_import })
+    Ok(Outcome { addon_dir: native_path(&addon_dir), imported: can_import })
 }
 
-/// Reveal a folder in the system file manager.
+/// Windows Explorer cannot open a path that mixes `\` and `/` (it falls back to Documents), and the
+/// addon path is built from both. Use one separator everywhere on Windows.
+fn windowsify(s: &str) -> String {
+    s.replace('/', "\\")
+}
+
+pub fn native_path(p: &Path) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(windowsify(&p.to_string_lossy())) } else { p.to_path_buf() }
+}
+
+/// Reveal a folder in the system file manager (or the nearest existing parent if it is not there yet).
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn open_folder(p: &Path) {
-    let (prog, arg): (&str, &Path) = if cfg!(target_os = "windows") {
-        ("explorer", p)
+    let mut dir = native_path(p);
+    while !dir.exists() && dir.pop() {}
+    let prog = if cfg!(target_os = "windows") {
+        "explorer"
     } else if cfg!(target_os = "macos") {
-        ("open", p)
+        "open"
     } else {
-        ("xdg-open", p)
+        "xdg-open"
     };
-    let _ = Command::new(prog).arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let _ = Command::new(prog).arg(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn windows_paths_use_one_separator() {
+        assert_eq!(windowsify("C:\\Steam\\common\\CS\\content/csgo_addons\\kz"), "C:\\Steam\\common\\CS\\content\\csgo_addons\\kz");
+    }
 
     #[test]
     fn names_are_made_safe() {
