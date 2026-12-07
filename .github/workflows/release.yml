@@ -46,6 +46,16 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Install Linux libraries (window + file dialogs)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+
+      - name: Test
+        if: matrix.name == 'linux-x86_64'
+        run: cargo test --release
+
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
 

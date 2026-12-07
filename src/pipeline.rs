@@ -1,13 +1,15 @@
-//! Orchestrates the external tools (bspsrc, Valve's import script) around the cleanup stage.
+//! Orchestrates the cleanup stage and Valve's import script around the built-in BSP decompiler.
 
 use crate::clean::{self, Options};
+use crate::progress::Reporter;
 use crate::report;
 use crate::sky;
 use crate::vmf::Vmf;
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub const DEFAULT_CONFIG: &str = r#"# cs2imp tool configuration
 # Each value is a command template. Placeholders:
@@ -15,8 +17,10 @@ pub const DEFAULT_CONFIG: &str = r#"# cs2imp tool configuration
 #   {cs2} is the CS2 install folder (contains game/ and content/); {cs2game} is {cs2}/game.
 # Quote arguments that may contain spaces.
 
-# BSP -> VMF. Needs Java and bspsrc.jar (https://github.com/ata4/bspsrc/releases). Exit code 0 = success.
-decompile = java -jar bspsrc.jar "{bsp}" -o "{vmf}"
+# BSP -> VMF. "builtin" is cs2imp's own decompiler: no Java, nothing to download.
+# To use bspsrc instead, put its command here, e.g.:
+#   decompile = java -jar bspsrc.jar "{bsp}" -o "{vmf}"
+decompile = builtin
 decompile_ok = 0
 
 # Valve's Source 1 -> Source 2 map importer (same invocation the cs2-map-importer GUI uses).
@@ -33,6 +37,13 @@ pub struct Config {
     pub import: String,
     pub import_cwd: String,
     pub import_ok: Vec<i32>,
+}
+
+impl Config {
+    pub fn builtin_decompiler(&self) -> bool {
+        let d = self.decompile.trim();
+        d.is_empty() || d.eq_ignore_ascii_case("builtin")
+    }
 }
 
 fn parse_cfg(text: &str, cfg: &mut HashMap<String, String>) {
@@ -102,22 +113,63 @@ fn subst(s: &str, vars: &HashMap<&str, String>) -> String {
     r
 }
 
-fn run(template: &str, vars: &HashMap<&str, String>, cwd: Option<&str>, ok: &[i32], dry: bool) -> Result<(), String> {
+/// Keep child tools from flashing a console window (Windows); no-op elsewhere.
+pub fn hide_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+/// Forward a child's output line by line. Reads bytes so a tool that prints in a legacy code page
+/// can never stop the pump.
+fn pump(r: impl Read, mut f: impl FnMut(String)) {
+    let mut r = BufReader::new(r);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+                if !line.is_empty() {
+                    f(line);
+                }
+            }
+        }
+    }
+}
+
+fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option<&str>, ok: &[i32], dry: bool) -> Result<(), String> {
     let args: Vec<String> = split_args(template).iter().map(|a| subst(a, vars)).collect();
     let Some((prog, rest)) = args.split_first() else {
         return Err("empty command template".into());
     };
     let cwd = cwd.map(|c| subst(c, vars));
-    println!("> {} {}{}", prog, rest.join(" "), cwd.as_ref().map(|c| format!("   (in {c})")).unwrap_or_default());
+    say.line(format!("> {} {}{}", prog, rest.join(" "), cwd.as_ref().map(|c| format!("   (in {c})")).unwrap_or_default()));
     if dry {
         return Ok(());
     }
     let mut cmd = Command::new(prog);
-    cmd.args(rest);
+    cmd.args(rest).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    hide_window(&mut cmd);
     if let Some(c) = &cwd {
         cmd.current_dir(c);
     }
-    let st = cmd.status().map_err(|e| format!("failed to start '{prog}': {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("failed to start '{prog}': {e}"))?;
+    let err_thread = child.stderr.take().map(|e| {
+        let s = say.clone();
+        std::thread::spawn(move || pump(e, |l| s.line(l)))
+    });
+    if let Some(o) = child.stdout.take() {
+        pump(o, |l| say.line(l));
+    }
+    if let Some(t) = err_thread {
+        let _ = t.join();
+    }
+    let st = child.wait().map_err(|e| format!("'{prog}': {e}"))?;
     let code = st.code().unwrap_or(-1);
     if (ok.is_empty() && st.success()) || ok.contains(&code) {
         Ok(())
@@ -149,9 +201,13 @@ pub struct ImportArgs {
     pub dry_run: bool,
     pub no_import: bool,
     pub sun_scale: f64,
+    pub say: Reporter,
 }
 
+const STEPS: u8 = 5;
+
 pub fn run_import(a: ImportArgs) -> Result<(), String> {
+    let say = a.say.clone();
     let cfg = load_config(a.config.as_deref())?;
     let s = |p: &Path| p.to_string_lossy().to_string();
     if s(&a.s1content).contains(' ') {
@@ -180,17 +236,32 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         ("bsp", match &a.input { Input::Bsp(p) => s(p), Input::Vmf(_) => String::new() }),
     ]);
 
-    println!("== [1/5] Prepare VMF");
+    say.step(1, STEPS, "Reading the map");
     let mut bsp_pak: HashMap<String, Vec<u8>> = HashMap::new();
     match &a.input {
         Input::Bsp(p) => {
-            if let Ok(bytes) = fs::read(p) {
-                if let Ok(b) = crate::bsp::parse(&bytes) {
-                    println!("  BSP has {} embedded files (sky textures are read from there)", b.pak.len());
-                    bsp_pak = b.pak;
-                }
+            let bytes = fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+            if let Ok(b) = crate::bsp::parse(&bytes) {
+                say.line(format!("  BSP has {} embedded files (sky textures are read from there)", b.pak.len()));
+                bsp_pak = b.pak;
             }
-            run(&cfg.decompile, &vars, None, &cfg.decompile_ok, a.dry_run)?
+            if cfg.builtin_decompiler() {
+                say.line(format!("> built-in decompiler: {} -> {}", p.display(), vmf_path.display()));
+                if !a.dry_run {
+                    let d = crate::decompile::decompile(&bytes, &a.map)?;
+                    fs::write(&vmf_path, &d.vmf).map_err(|e| format!("cannot write {}: {e}", vmf_path.display()))?;
+                    let st = &d.stats;
+                    say.line(format!(
+                        "  decompiled {} brushes ({} displacements), {} entities, {} static props",
+                        st.solids, st.displacements, st.entities, st.props
+                    ));
+                    for n in &d.notes {
+                        say.line(format!("  note: {n}"));
+                    }
+                }
+            } else {
+                run(&say, &cfg.decompile, &vars, None, &cfg.decompile_ok, a.dry_run)?;
+            }
         }
         Input::Vmf(p) => {
             if p != &vmf_path && !a.dry_run {
@@ -199,10 +270,10 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         }
     }
     if a.dry_run {
-        println!("  (dry run: stopping after printing the external commands)");
+        say.line("  (dry run: stopping after printing the external commands)");
         let mut v2 = vars.clone();
         v2.insert("map", a.map.clone());
-        run(&cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, true)?;
+        run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, true)?;
         return Ok(());
     }
     fs::copy(&vmf_path, &raw_path).map_err(|e| format!("backup raw VMF: {e}"))?;
@@ -212,18 +283,18 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     let before = report::stats(&vmf);
     let mut sky_map: Option<String> = None;
 
+    say.step(2, STEPS, "Cleaning up geometry");
     if a.split_skybox {
-        println!("== [2/5] Split 3D skybox");
         match sky::split_skybox(&mut vmf, a.opts.voxel)? {
-            None => println!("  no sky_camera found; nothing to split"),
+            None => say.line("  no sky_camera found; nothing to split"),
             Some(mut split) => {
                 for w in &split.warnings {
-                    println!("  warning: {w}");
+                    say.line(format!("  warning: {w}"));
                 }
-                println!(
+                say.line(format!(
                     "  moved {} brushes and {} entities into the skybox map (offset {:.0} {:.0} {:.0})",
                     split.moved_brushes, split.moved_entities, split.offset.x, split.offset.y, split.offset.z
-                );
+                ));
                 if !a.skip_clean {
                     let mut so = a.opts.clone();
                     so.void = false;
@@ -237,39 +308,38 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             }
         }
     }
-
     if !a.skip_clean {
-        println!("== [2/5] Clean VMF");
         let rep = clean::analyze(&vmf, &a.opts);
         clean::apply(&mut vmf, &rep);
-        fs::write(work_dir.join(format!("{}.clean_report.txt", a.map)), report::report_text(&rep, &vmf))
-            .map_err(|e| e.to_string())?;
-        report::print_report(&rep);
+        fs::write(work_dir.join(format!("{}.clean_report.txt", a.map)), report::report_text(&rep, &vmf)).map_err(|e| e.to_string())?;
+        if !say.is_quiet() {
+            report::print_report(&rep);
+        }
         if a.trim {
             let to = crate::trim::TrimOptions { margin: a.opts.void_depth, voxel: a.opts.voxel };
             match crate::trim::run(&mut vmf, &to) {
-                Ok(t) => println!("  trim: {} brushes cut to the playable region", t.trimmed.len()),
-                Err(e) => println!("  trim skipped: {e}"),
+                Ok(t) => say.line(format!("  trim: {} brushes cut to the playable region", t.trimmed.len())),
+                Err(e) => say.line(format!("  trim skipped: {e}")),
             }
         }
     } else {
-        println!("== [2/5] Clean VMF (skipped)");
+        say.line("  (cleanup skipped)");
     }
 
-    println!("== [3/5] Sky, lighting, fog, probes");
+    say.step(3, STEPS, "Converting sky, lighting and probes");
     let mut sky_vmat_rel: Option<String> = None;
     if a.sky {
         match vmf.skyname() {
-            None => println!("  sky: map has no skyname"),
+            None => say.line("  sky: map has no skyname"),
             Some(name) => {
                 let src = crate::skyconv::Source { dirs: vec![a.s1game.clone(), a.s1content.clone()], pak: std::mem::take(&mut bsp_pak) };
                 match crate::skyconv::convert(&src, &name, &addon_content, &crate::skyconv::SkyOpts::default()) {
                     Ok(r) => {
-                        println!("{}", r.report);
+                        say.line(r.report.clone());
                         let rel = r.vmat.strip_prefix(&addon_content).unwrap_or(&r.vmat).to_string_lossy().replace('\\', "/");
                         sky_vmat_rel = Some(rel);
                     }
-                    Err(e) => println!("  sky conversion failed: {e}\n  (put the sky VTFs under {}/materials/skybox or use `cs2imp sky --bsp`)", a.s1game.display()),
+                    Err(e) => say.line(format!("  sky conversion failed: {e}\n  (put the sky VTFs under {}/materials/skybox or use `cs2imp sky --bsp`)", a.s1game.display())),
                 }
             }
         }
@@ -281,7 +351,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             lo.z_range = Some((bs.iter().map(|b| b.geo.min.z).fold(f64::MAX, f64::min), bs.iter().map(|b| b.geo.max.z).fold(f64::MIN, f64::max)));
         }
         for l in crate::lighting::convert(&mut vmf, &lo) {
-            println!("  {l}");
+            say.line(format!("  {l}"));
         }
     }
     if a.probes {
@@ -289,16 +359,18 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             Ok(plan) => {
                 let n = crate::probes::insert(&mut vmf, &plan);
                 fs::write(work_dir.join(format!("{}.probes.txt", a.map)), crate::probes::describe(&plan)).map_err(|e| e.to_string())?;
-                println!("  probes: added {n} env_combined_light_probe_volume entities");
+                say.line(format!("  probes: added {n} env_combined_light_probe_volume entities"));
             }
-            Err(e) => println!("  probes skipped: {e}"),
+            Err(e) => say.line(format!("  probes skipped: {e}")),
         }
     }
     let after = report::stats(&vmf);
     fs::write(&vmf_path, vmf.to_text()).map_err(|e| e.to_string())?;
-    report::print_compare(&before, &after, "raw", "final");
+    if !say.is_quiet() {
+        report::print_compare(&before, &after, "raw", "final");
+    }
 
-    println!("== [4/5] Import into Source 2");
+    say.step(4, STEPS, "Creating the CS2 addon");
     if a.no_import {
         let keep = addon_content.join("prepared");
         fs::create_dir_all(&keep).map_err(|e| e.to_string())?;
@@ -306,22 +378,61 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         for ext in ["clean_report.txt", "probes.txt"] {
             let _ = fs::copy(work_dir.join(format!("{}.{ext}", a.map)), keep.join(format!("{}.{ext}", a.map)));
         }
-        println!("  skipped (--no-import). Prepared VMF copied to {}", keep.display());
-        println!("  Run Valve's source1import on it later: {}", cfg.import);
-        println!("== [5/5] Done");
+        say.line(format!("  skipped (--no-import). Prepared VMF copied to {}", keep.display()));
+        say.line(format!("  Run Valve's source1import on it later: {}", cfg.import));
+        say.step(5, STEPS, "Done");
         return Ok(());
     }
-    run(&cfg.import, &vars, Some(&cfg.import_cwd), &cfg.import_ok, false)?;
+    run(&say, &cfg.import, &vars, Some(&cfg.import_cwd), &cfg.import_ok, false)?;
     if let Some(name) = &sky_map {
         let mut v2 = vars.clone();
         v2.insert("map", name.clone());
         v2.insert("vmf", s(&maps_dir.join(format!("{name}.vmf"))));
-        run(&cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, false)?;
-        println!("{}", sky::MANUAL_STEPS);
+        run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, false)?;
+        say.line(sky::MANUAL_STEPS);
     }
 
-    println!("== [5/5] Done");
-    println!("  raw VMF kept at {}", raw_path.display());
-    println!("  In Hammer: open the imported map, run Build > Lighting (bake), and check env_sky / light_environment.");
+    say.step(5, STEPS, "Done");
+    say.line(format!("  raw VMF kept at {}", raw_path.display()));
+    say.line("  In Hammer: open the imported map, run Build > Lighting (bake), and check env_sky / light_environment.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_uses_builtin_decompiler() {
+        let c = load_config(None).unwrap();
+        assert!(c.builtin_decompiler());
+        assert_eq!(c.import_ok, vec![0, 100]);
+    }
+
+    #[test]
+    fn config_can_still_point_at_bspsrc() {
+        let dir = std::env::temp_dir().join(format!("cs2imp_cfg_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("tools.cfg");
+        fs::write(&p, "decompile = java -jar bspsrc.jar \"{bsp}\" -o \"{vmf}\"\n").unwrap();
+        let c = load_config(Some(&p)).unwrap();
+        assert!(!c.builtin_decompiler());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_and_substitute() {
+        let vars = HashMap::from([("map", "kz_a".to_string()), ("s1game", "C:/my games/csgo".to_string())]);
+        let a: Vec<String> = split_args("tool -src \"{s1game}\" maps/{map}.vmf").iter().map(|x| subst(x, &vars)).collect();
+        assert_eq!(a, vec!["tool", "-src", "C:/my games/csgo", "maps/kz_a.vmf"]);
+    }
+
+    #[test]
+    fn pump_survives_non_utf8_and_blank_lines() {
+        let mut got = vec![];
+        pump(&b"ok\n\xff\xfe bad\n\nlast"[..], |l| got.push(l));
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], "ok");
+        assert_eq!(got[2], "last");
+    }
 }

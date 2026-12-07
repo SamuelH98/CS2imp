@@ -1,18 +1,26 @@
+// No console window when the double-clicked window app starts (Windows release builds only).
+// Command-line use re-attaches to the parent terminal in `attach_parent_console`.
+#![cfg_attr(all(windows, feature = "gui", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod bsp;
 mod clean;
+mod decompile;
 mod geom;
+#[cfg(feature = "gui")]
 mod gui;
 mod inspect;
+mod job;
 mod kv;
 mod lighting;
 mod pipeline;
 mod probes;
+mod progress;
 mod report;
 mod sky;
+mod skyconv;
 mod trim;
 mod vmf;
 mod vtf;
-mod skyconv;
 
 use clean::Options;
 use std::collections::{HashMap, HashSet};
@@ -32,7 +40,10 @@ USAGE:
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
                 [--no-sky] [--no-lighting] [--no-probes] [--sun-scale 0.01]
-  cs2imp gui    [--port 8765]     drop-a-BSP window in your browser (double-click cs2imp.exe does this)
+  cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
+  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--trim]
+                                  the same one-step conversion, from the command line
+  cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
              [--width 4096] [--yaw 0] [--hdr] [--no-cross]
   cs2imp probes <in.vmf> [-o out.vmf] [--probe-size 1024] [--max-probes 128] [--voxel 16] [--dry-run]
@@ -58,7 +69,7 @@ struct Args {
 
 const VALUED: &[&str] = &[
     "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content",
-    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "port", "sky-vmat", "sun-scale",
+    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "sky-vmat", "sun-scale", "name",
 ];
 
 fn parse_args(raw: &[String]) -> Args {
@@ -298,17 +309,100 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         dry_run: a.sw.contains("dry-run"),
         no_import: a.sw.contains("no-import"),
         sun_scale: a.val.get("sun-scale").and_then(|x| x.parse().ok()).unwrap_or(0.01),
+        say: progress::Reporter::console(),
     })
 }
 
+fn cmd_convert(a: &Args) -> Result<(), String> {
+    let bsp = PathBuf::from(a.pos.get(1).ok_or("missing the .bsp file: cs2imp convert <map.bsp>")?);
+    let stem = bsp.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let out = job::convert(
+        job::Request {
+            name: a.val.get("name").cloned().unwrap_or(stem),
+            cs2: a.val.get("cs2").map(PathBuf::from),
+            s1: a.val.get("s1").map(PathBuf::from),
+            trim: a.sw.contains("trim"),
+            bsp,
+        },
+        progress::Reporter::console(),
+    )?;
+    println!(
+        "{}: {}",
+        if out.imported { "Done. CS2 addon project" } else { "Done. Prepared map (Valve's importer was not available)" },
+        out.addon_dir.display()
+    );
+    Ok(())
+}
+
+fn cmd_decompile(a: &Args) -> Result<(), String> {
+    let input = a.pos.get(1).ok_or("missing the .bsp file: cs2imp decompile <map.bsp>")?;
+    let bytes = fs::read(input).map_err(|e| format!("cannot read {input}: {e}"))?;
+    let stem = PathBuf::from(input).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let d = decompile::decompile(&bytes, &stem)?;
+    let out = a.val.get("o").cloned().unwrap_or_else(|| input.trim_end_matches(".bsp").to_string() + ".vmf");
+    fs::write(&out, &d.vmf).map_err(|e| format!("cannot write {out}: {e}"))?;
+    println!(
+        "wrote {out}: {} brushes ({} displacements), {} entities, {} static props",
+        d.stats.solids, d.stats.displacements, d.stats.entities, d.stats.props
+    );
+    for n in &d.notes {
+        println!("note: {n}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "gui")]
+fn launch_gui() -> Result<(), String> {
+    gui::run()
+}
+
+#[cfg(not(feature = "gui"))]
+fn launch_gui() -> Result<(), String> {
+    Err("this build was made without the window. Use `cs2imp convert <map.bsp>`, or rebuild with default features.".into())
+}
+
+/// The release build is a Windows GUI-subsystem program (so double-clicking shows no console). When it is
+/// run from a terminal with arguments, hook up to that terminal so normal output still appears.
+#[cfg(all(windows, feature = "gui", not(debug_assertions)))]
+fn attach_parent_console() {
+    use std::os::windows::io::IntoRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn SetStdHandle(std_handle: u32, handle: *mut core::ffi::c_void) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // (DWORD)-11
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // (DWORD)-12
+    unsafe {
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        if let Ok(f) = fs::OpenOptions::new().write(true).open("CONOUT$") {
+            SetStdHandle(STD_OUTPUT_HANDLE, f.into_raw_handle() as *mut _);
+        }
+        if let Ok(f) = fs::OpenOptions::new().write(true).open("CONOUT$") {
+            SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle() as *mut _);
+        }
+    }
+}
+
+#[cfg(not(all(windows, feature = "gui", not(debug_assertions))))]
+fn attach_parent_console() {}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if !raw.is_empty() {
+        attach_parent_console();
+    }
     let a = parse_args(&raw);
     let res = match a.pos.first().map(|s| s.as_str()) {
         Some("clean") => cmd_clean(&a),
         Some("compare") => cmd_compare(&a),
         Some("sky") => cmd_sky(&a),
-        Some("gui") => gui::serve(a.val.get("port").and_then(|p| p.parse().ok()).unwrap_or(8765)),
+        Some("gui") => launch_gui(),
+        Some("convert") => cmd_convert(&a),
+        Some("decompile") => cmd_decompile(&a),
         Some("lighting") => cmd_lighting(&a),
         Some("probes") => cmd_probes(&a),
         Some("inspect") => a.pos.get(1).ok_or("missing input VMF".to_string()).and_then(|p| load(p)).map(|v| print!("{}{}", inspect::run(&v), inspect::box_stats(&v))),
@@ -318,7 +412,7 @@ fn main() -> ExitCode {
             let p = a.pos.get(1).cloned().unwrap_or_else(|| "tools.cfg".into());
             fs::write(&p, pipeline::DEFAULT_CONFIG).map_err(|e| e.to_string()).map(|_| println!("wrote {p}"))
         }
-        None if raw.is_empty() => gui::serve(8765),
+        None if raw.is_empty() && cfg!(feature = "gui") => launch_gui(),
         _ => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;

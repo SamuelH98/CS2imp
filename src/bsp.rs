@@ -18,12 +18,13 @@ pub struct Bsp {
     pub pak: HashMap<String, Vec<u8>>,
 }
 
-fn lump<'a>(b: &'a [u8], idx: usize) -> Result<&'a [u8], String> {
+/// Raw bytes of lump `idx` (header entries are 16 bytes each, starting at offset 8).
+pub fn lump<'a>(b: &'a [u8], idx: usize) -> Result<&'a [u8], String> {
     let o = 8 + idx * 16;
     let (ofs, len) = (i32le(b, o)?, i32le(b, o + 4)?);
     let four_cc = i32le(b, o + 12)?;
     if four_cc != 0 {
-        return Err(format!("lump {idx} is compressed (console BSP?); not supported"));
+        return Err("this BSP has LZMA-compressed lumps (an official or repacked map), which cs2imp cannot read yet. Use the uncompressed original of the map.".to_string());
     }
     if ofs < 0 || len < 0 || (ofs + len) as usize > b.len() {
         return Err(format!("lump {idx} out of range"));
@@ -36,7 +37,8 @@ pub fn parse(b: &[u8]) -> Result<Bsp, String> {
         return Err("not a VBSP file".into());
     }
     let entities = String::from_utf8_lossy(lump(b, 0)?).trim_end_matches('\0').to_string();
-    let pak = unzip(lump(b, 40)?).unwrap_or_default();
+    // The embedded files are optional: a map without them (or with a compressed pakfile) still converts.
+    let pak = lump(b, 40).ok().and_then(|z| unzip(z).ok()).unwrap_or_default();
     Ok(Bsp { entities, pak })
 }
 

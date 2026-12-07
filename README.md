@@ -1,18 +1,29 @@
 # cs2imp
 
-Source 1 → CS2 map conversion with a cleanup/fix-up stage around Valve's importer. One Rust binary, no
-runtime dependencies. Built and tested against a real decompiled map (`kz_redemption_csgo`).
+Source 1 → CS2 map conversion with a cleanup/fix-up stage around Valve's importer. One native Rust program: **no Java, no jar, no browser, nothing to download.** Built and tested against a real compiled map (`kz_redemption_csgo`).
 
-    cargo build --release          # binary: target/release/cs2imp
-    cs2imp            # (or double-click cs2imp.exe) opens a window: drop a .bsp, get an addon project
+```
+cargo build --release          # binary: target/release/cs2imp  (cs2imp.exe on Windows)
+cs2imp                         # (or double-click it) opens a window: drop a .bsp, get an addon project
+```
 
-## Simple mode (GUI)
+## Simple mode (window)
 
-Drop a `.bsp` on the page. It finds CS2 via Steam, decompiles, cleans, converts sky/lighting/fog, adds
-probes and runs Valve's importer, writing to `<CS2>/content/csgo_addons/<mapname>`.
-You need `bspsrc.jar` (or `bspsrc.exe`) in a `bspsrc` folder next to cs2imp, and Java if you use the jar
-(the bspsrc *-windows* download bundles its own). If Valve's importer isn't found, everything else is still
-prepared into `<addon>/prepared/`. The advanced commands below remain available.
+Double-click `cs2imp`, drop a `.bsp` on the window (or click it to browse) and press **Convert**. It finds CS2 through Steam, decompiles the map itself, cleans it, converts sky/lighting/fog, adds probes and runs Valve's importer, writing the project to `<CS2>/content/csgo_addons/<mapname>`. The window shows a progress bar and a short result; nothing scrolls past. Full logs are saved to `cs2imp_work/last_run.log` and only shown if something fails.
+
+If CS2 or Valve's importer (Windows-only) isn't available, everything else is still prepared into `<addon>/prepared/`, and the window tells you so.
+
+The same thing from a terminal: `cs2imp convert map.bsp [--name NAME] [--cs2 DIR] [--trim]`. The advanced commands below remain available.
+
+### Built-in decompiler
+
+BSP → VMF is done by cs2imp itself (`cs2imp decompile map.bsp`), replacing bspsrc. It rebuilds world and brush-entity solids with texture axes, displacements, all entities (outputs become `connections`) and static props. Not rebuilt: overlays, detail sprites, occluders and area portals. LZMA-compressed BSPs (official Valve maps) are rejected with a clear message; use the uncompressed original of a map.
+
+Prefer bspsrc? `cs2imp init-config` writes `tools.cfg`; set `decompile = java -jar bspsrc.jar "{bsp}" -o "{vmf}"` there and pass `--config tools.cfg`.
+
+### Building
+
+Needs Rust. The window uses `eframe`/`egui` and `rfd`. On Linux install `libgtk-3-dev` (for the native file dialogs). Headless build with no GUI libraries: `cargo build --release --no-default-features` (command-line only).
 
 ## What it fixes
 
@@ -42,7 +53,7 @@ Pieces on their own: `cs2imp sky --bsp map.bsp --out <addon content dir>`, `cs2i
 ## Verified vs. not verified
 
 Verified here, on the real map:
-* BSP → VMF with bspsrc 1.4.8 (`java -jar bspsrc.jar in.bsp -o out.vmf`, exit code 0).
+* BSP → VMF with the built-in decompiler: 3,989 brushes (all 53 displacements included) and 345 entities; the result's extents match the BSP's own world model exactly.
 * Sky: VTF decode (DXT1 etc.), seam matching, panorama output — checked by eye; seams are continuous.
 * Cleanup, trim, probes, lighting/fog conversion, the whole pipeline (with the Valve importer stubbed).
 * The importer command line is copied from the cs2-map-importer source (`source1import.exe -retail -nop4
