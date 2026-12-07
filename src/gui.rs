@@ -48,6 +48,7 @@ struct App {
     bsp: Option<PathBuf>,
     name: String,
     trim: bool,
+    move_sound: bool,
     det: Detected,
     notice: Option<String>,
     shared: Arc<Mutex<Shared>>,
@@ -109,7 +110,7 @@ fn status_row(ui: &mut egui::Ui, color: Color32, text: &str) {
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         style(ctx);
-        App { bsp: None, name: String::new(), trim: true, det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
+        App { bsp: None, name: String::new(), trim: true, move_sound: false, det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
     }
 
     fn snapshot(&self) -> Snap {
@@ -142,7 +143,7 @@ impl App {
     fn start(&mut self, ctx: &egui::Context) {
         let Some(bsp) = self.bsp.clone() else { return };
         *lock(&self.shared) = Shared { running: true, step: 0, of: 5, label: "Starting".into(), ..Default::default() };
-        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), trim: self.trim };
+        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), trim: self.trim, move_sound_to_audio_prefab: self.move_sound };
 
         let (sh, c) = (self.shared.clone(), ctx.clone());
         let say = Reporter::with(move |e| {
@@ -232,6 +233,7 @@ impl App {
                     ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.name).hint_text("addon name").desired_width(f32::INFINITY));
                 });
                 ui.add_enabled(!busy, egui::Checkbox::new(&mut self.trim, "Remove faces in the void and behind walls (trim, shrink and cull to the playable area)"));
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.move_sound, "Move sound entities into the audio prefab (experimental, not yet tested in Hammer)"));
             });
         }
 

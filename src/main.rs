@@ -6,15 +6,18 @@ mod assets;
 mod bsp;
 mod clean;
 mod decompile;
+mod dmx;
 mod geom;
 #[cfg(feature = "gui")]
 mod gui;
 mod inspect;
 mod job;
 mod kv;
+mod kv3;
 mod lighting;
 mod pipeline;
 mod particles;
+mod prefabs;
 mod probes;
 mod progress;
 mod report;
@@ -45,6 +48,9 @@ USAGE:
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
                 [--no-sky] [--no-lighting] [--no-probes] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
+                [--move-sound-to-audio-prefab] [--organize-prefabs] [--prefab-routes routes.txt]
+  cs2imp prefabs <maps/prefabs/<map> dir> --map <map> [--extended] [--prefab-routes routes.txt] [--dry-run] [--restore]
+                                  move entities between the importer's per-map prefab .vmap files (backs up first; EXPERIMENTAL)
   cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
   cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--no-trim]
                                   the same one-step conversion, from the command line
@@ -74,7 +80,7 @@ struct Args {
 
 const VALUED: &[&str] = &[
     "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content",
-    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "sky-vmat", "sun-scale", "name", "particle-map",
+    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
 ];
 
 fn parse_args(raw: &[String]) -> Args {
@@ -323,11 +329,36 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         sounds: !a.sw.contains("no-sounds"),
         particles: !a.sw.contains("no-particles"),
         particle_map: a.val.get("particle-map").map(PathBuf::from),
+        move_sound: a.sw.contains("move-sound-to-audio-prefab"),
+        organize_prefabs: a.sw.contains("organize-prefabs"),
+        prefab_routes: a.val.get("prefab-routes").map(PathBuf::from),
         dry_run: a.sw.contains("dry-run"),
         no_import: a.sw.contains("no-import"),
         sun_scale: a.val.get("sun-scale").and_then(|x| x.parse().ok()).unwrap_or(0.01),
         say: progress::Reporter::console(),
     })
+}
+
+fn cmd_prefabs(a: &Args) -> Result<(), String> {
+    let dir = PathBuf::from(a.pos.get(1).ok_or("missing the folder with the prefab .vmap files: cs2imp prefabs <maps/prefabs/<map>> --map <map>")?);
+    if a.sw.contains("restore") {
+        for l in prefabs::restore(&dir)? {
+            println!("{l}");
+        }
+        return Ok(());
+    }
+    let map = a.val.get("map").cloned().ok_or("--map <map name> is required")?;
+    let text = match a.val.get("prefab-routes") {
+        Some(p) => fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?,
+        None => prefabs::DEFAULT_ROUTES.to_string(),
+    };
+    let routes = prefabs::Routes::parse(&text)?.only(true, a.sw.contains("extended"));
+    let o = prefabs::organize(&dir, &map, &routes, a.sw.contains("dry-run"))?;
+    for l in &o.log {
+        println!("{l}");
+    }
+    println!("{} entities moved", o.moved);
+    Ok(())
 }
 
 fn cmd_convert(a: &Args) -> Result<(), String> {
@@ -339,6 +370,7 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             cs2: a.val.get("cs2").map(PathBuf::from),
             s1: a.val.get("s1").map(PathBuf::from),
             trim: !a.sw.contains("no-trim"),
+            move_sound_to_audio_prefab: a.sw.contains("move-sound-to-audio-prefab"),
             bsp,
         },
         progress::Reporter::console(),
@@ -419,6 +451,7 @@ fn main() -> ExitCode {
         Some("sky") => cmd_sky(&a),
         Some("gui") => launch_gui(),
         Some("convert") => cmd_convert(&a),
+        Some("prefabs") => cmd_prefabs(&a),
         Some("decompile") => cmd_decompile(&a),
         Some("lighting") => cmd_lighting(&a),
         Some("probes") => cmd_probes(&a),

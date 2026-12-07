@@ -123,6 +123,8 @@ pub struct Request {
     pub cs2: Option<PathBuf>,
     pub s1: Option<PathBuf>,
     pub trim: bool,
+    /// Move CS2 sound entities into the audio prefab after the importer ran (experimental, off by default).
+    pub move_sound_to_audio_prefab: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -192,6 +194,9 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
         sounds: true,
         particles: true,
         particle_map: None,
+        move_sound: req.move_sound_to_audio_prefab,
+        organize_prefabs: false,
+        prefab_routes: None,
         dry_run: false,
         no_import: !can_import,
         sun_scale: 0.01,
@@ -273,7 +278,7 @@ mod tests {
             }
         });
         let out = convert(
-            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, trim: false },
+            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, trim: false, move_sound_to_audio_prefab: false },
             say,
         )
         .expect("conversion should succeed without CS2 installed");
@@ -293,7 +298,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("x.bsp");
         fs::write(&f, b"this is not a bsp at all").unwrap();
-        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, trim: false }, Reporter::with(|_| {})).err().unwrap();
+        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, trim: false, move_sound_to_audio_prefab: false }, Reporter::with(|_| {})).err().unwrap();
         assert!(e.contains("VBSP"), "{e}");
         let _ = fs::remove_dir_all(&dir);
     }

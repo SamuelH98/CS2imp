@@ -1,0 +1,22 @@
+# cs2imp prefab routing: which prefab a CS2 entity class belongs in, as `classname = prefab`.
+# `prefab` is one of: gameplay environment lighting cubemaps audio nav  (the importer writes
+# <map>_<prefab>[_prefab].vmap under maps/prefabs/<map>/).
+#
+# [sound] is what --move-sound-to-audio-prefab applies. Layout verified on kz_redemption_csgo: the importer
+#   left point_soundevent in _gameplay and put env_soundscape in _audio.
+# [extended] is only applied with --organize-prefabs. Those lines are cs2imp's PROPOSAL; they are NOT taken
+#   from Valve's importer and nothing here has been opened in Hammer. Edit freely, or pass --prefab-routes FILE.
+
+[sound]
+point_soundevent = audio
+env_soundscape = audio
+env_soundscape_proxy = audio
+env_soundscape_triggerable = audio
+
+[extended]
+# CS2-only classes cs2imp itself adds; the importer does not know them.
+env_sky = environment
+env_gradient_fog = environment
+env_combined_light_probe_volume = cubemaps
+# (func_dustcloud is deliberately NOT routed: the importer left 22 in _gameplay but does not list the class in
+#  map_subasset_reference_*, which suggests CS2 has no such class. Moving it would only relocate dead entities.)
