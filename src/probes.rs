@@ -56,39 +56,73 @@ const DIRS: [C3; 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), 
 struct Air {
     cells: Vec<C3>,
     idx: Idx,
+    /// Six neighbours per cell (`NONE` where there is no air), built once so searches never hash.
+    adj: Vec<[u32; 6]>,
 }
+
+const NONE: u32 = u32::MAX;
 
 impl Air {
-    fn nbrs(&self, i: u32) -> impl Iterator<Item = u32> + '_ {
-        let c = self.cells[i as usize];
-        DIRS.iter().filter_map(move |d| self.idx.get(&(c.0 + d.0, c.1 + d.1, c.2 + d.2)).copied())
+    fn new(cells: Vec<C3>) -> Air {
+        let mut idx: Idx = HashMap::with_capacity_and_hasher(cells.len(), Default::default());
+        for (i, c) in cells.iter().enumerate() {
+            idx.insert(*c, i as u32);
+        }
+        let adj = cells
+            .iter()
+            .map(|c| {
+                let mut a = [NONE; 6];
+                for (k, d) in DIRS.iter().enumerate() {
+                    if let Some(&n) = idx.get(&(c.0 + d.0, c.1 + d.1, c.2 + d.2)) {
+                        a[k] = n;
+                    }
+                }
+                a
+            })
+            .collect();
+        Air { cells, idx, adj }
     }
 }
 
-/// Multi-source BFS: nearest seed (by steps through air) for every cell.
-fn partition(air: &Air, seeds: &[u32]) -> (Vec<u32>, Vec<u16>) {
-    let mut dist = vec![u32::MAX; air.cells.len()];
-    let mut owner = vec![u16::MAX; air.cells.len()];
-    let mut q = VecDeque::new();
-    for (k, &s) in seeds.iter().enumerate() {
-        if dist[s as usize] != 0 {
-            dist[s as usize] = 0;
-            owner[s as usize] = k as u16;
-            q.push_back(s);
-        }
+/// Nearest-seed field over the air. Adding a seed only touches the cells it gets closer to, so building
+/// it seed by seed costs about one pass over the air in total, not one pass per seed.
+struct Field {
+    dist: Vec<u32>,
+    owner: Vec<u16>,
+    q: VecDeque<u32>,
+}
+
+impl Field {
+    fn new(n: usize) -> Field {
+        Field { dist: vec![u32::MAX; n], owner: vec![u16::MAX; n], q: VecDeque::new() }
     }
-    while let Some(i) = q.pop_front() {
-        let d = dist[i as usize] + 1;
-        let o = owner[i as usize];
-        for n in air.nbrs(i) {
-            if d < dist[n as usize] {
-                dist[n as usize] = d;
-                owner[n as usize] = o;
-                q.push_back(n);
+
+    fn add(&mut self, air: &Air, seed: u32, k: u16) {
+        if self.dist[seed as usize] == 0 {
+            return;
+        }
+        self.dist[seed as usize] = 0;
+        self.owner[seed as usize] = k;
+        self.q.push_back(seed);
+        while let Some(i) = self.q.pop_front() {
+            let d = self.dist[i as usize] + 1;
+            for &n in &air.adj[i as usize] {
+                if n != NONE && d < self.dist[n as usize] {
+                    self.dist[n as usize] = d;
+                    self.owner[n as usize] = k;
+                    self.q.push_back(n);
+                }
             }
         }
     }
-    (dist, owner)
+
+    fn of(air: &Air, seeds: &[u32]) -> Field {
+        let mut f = Field::new(air.cells.len());
+        for (k, &s) in seeds.iter().enumerate() {
+            f.add(air, s, k as u16);
+        }
+        f
+    }
 }
 
 /// Air cell nearest to `p` within `reach` cells (so a cubemap resting on a floor snaps up into the air).
@@ -127,11 +161,7 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
     if cells.is_empty() {
         return Err("flood fill produced no air".into());
     }
-    let mut idx: Idx = HashMap::with_capacity_and_hasher(cells.len(), Default::default());
-    for (i, c) in cells.iter().enumerate() {
-        idx.insert(*c, i as u32);
-    }
-    let air = Air { cells, idx };
+    let air = Air::new(cells);
 
     // 1. mapper cubemaps, thinned by walking distance
     let mut cube_origins: Vec<V3> = vmf
@@ -144,17 +174,13 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
     let mut seeds: Vec<u32> = Vec::new();
     let mut is_cube: Vec<bool> = Vec::new();
     let sep_steps = (o.min_sep / s).ceil() as u32;
+    let mut field = Field::new(air.cells.len());
     for p in &cube_origins {
         let Some(i) = snap(&air, grid, *p, 3) else { continue };
-        if seeds.contains(&i) {
-            continue;
+        if field.dist[i as usize] < sep_steps {
+            continue; // too close (walking distance) to a cubemap already chosen
         }
-        if !seeds.is_empty() {
-            let (dist, _) = partition(&air, &seeds);
-            if dist[i as usize] < sep_steps {
-                continue;
-            }
-        }
+        field.add(&air, i, seeds.len() as u16);
         seeds.push(i);
         is_cube.push(true);
     }
@@ -163,18 +189,20 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
     let cap = o.max_probes.max(1);
     if seeds.len() > cap {
         let mut keep: Vec<usize> = vec![0];
+        let mut f = Field::new(air.cells.len());
+        f.add(&air, seeds[0], 0);
         while keep.len() < cap {
-            let chosen: Vec<u32> = keep.iter().map(|&k| seeds[k]).collect();
-            let (dist, _) = partition(&air, &chosen);
             let next = (0..seeds.len())
                 .filter(|k| !keep.contains(k))
-                .max_by_key(|&k| (dist[seeds[k] as usize], std::cmp::Reverse(k)))
+                .max_by_key(|&k| (f.dist[seeds[k] as usize], std::cmp::Reverse(k)))
                 .unwrap();
+            f.add(&air, seeds[next], keep.len() as u16);
             keep.push(next);
         }
         keep.sort_unstable();
         seeds = keep.iter().map(|&k| seeds[k]).collect();
         is_cube = vec![true; seeds.len()];
+        field = Field::of(&air, &seeds);
     }
 
     // 2. cover whatever is still far from every seed (farthest point first)
@@ -187,14 +215,16 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
         seeds.push(start);
         is_cube.push(false);
     }
+    if seeds.len() == 1 && field.dist[seeds[0] as usize] != 0 {
+        field = Field::of(&air, &seeds);
+    }
     loop {
         if seeds.len() >= o.max_probes.max(1) {
             break;
         }
-        let (dist, _) = partition(&air, &seeds);
         // farthest cell; ties go to the lowest index (cells are sorted) so output is stable
         let (mut far, mut fd) = (0usize, 0u32);
-        for (i, &d) in dist.iter().enumerate() {
+        for (i, &d) in field.dist.iter().enumerate() {
             if d != u32::MAX && d > fd {
                 fd = d;
                 far = i;
@@ -203,6 +233,7 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
         if fd <= cover {
             break;
         }
+        field.add(&air, far as u32, seeds.len() as u16);
         seeds.push(far as u32);
         is_cube.push(false);
     }
@@ -210,7 +241,7 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
     // 3 + 4. partition through the air; fold tiny volumes into neighbours; respect the cap
     let min_cells = (o.min_volume / (s * s * s)).max(1.0) as usize;
     for _ in 0..6 {
-        let (_dist, owner) = partition(&air, &seeds);
+        let owner = Field::of(&air, &seeds).owner;
         let mut count = vec![0usize; seeds.len()];
         for &w in &owner {
             if w != u16::MAX {
@@ -229,7 +260,7 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
             _ => break,
         }
     }
-    let (_d, owner) = partition(&air, &seeds);
+    let owner = Field::of(&air, &seeds).owner;
     let mut lo = vec![v3(f64::MAX, f64::MAX, f64::MAX); seeds.len()];
     let mut hi = vec![v3(f64::MIN, f64::MIN, f64::MIN); seeds.len()];
     let h = 0.5 * s;
