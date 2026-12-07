@@ -4,11 +4,20 @@
 
 use crate::job::{self, Detected, Outcome, Request};
 use crate::progress::{Event, Reporter};
-use eframe::egui;
+use eframe::egui::{self, Color32, RichText};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+
+const ACCENT: Color32 = Color32::from_rgb(92, 134, 255);
+const GREEN: Color32 = Color32::from_rgb(76, 190, 110);
+const AMBER: Color32 = Color32::from_rgb(235, 165, 55);
+const RED: Color32 = Color32::from_rgb(232, 88, 88);
+const CARD: Color32 = Color32::from_rgb(30, 33, 41);
+const CARD_HOT: Color32 = Color32::from_rgb(34, 42, 66);
+const CARD_OK: Color32 = Color32::from_rgb(24, 44, 33);
+const CARD_BAD: Color32 = Color32::from_rgb(52, 28, 30);
 
 #[derive(Default)]
 struct Shared {
@@ -47,13 +56,13 @@ struct App {
 pub fn run() -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([580.0, 540.0])
-            .with_min_inner_size([480.0, 440.0])
+            .with_inner_size([620.0, 620.0])
+            .with_min_inner_size([520.0, 480.0])
             .with_title("cs2imp - Source 1 to CS2")
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("cs2imp", options, Box::new(|_cc| Ok(Box::new(App::new())))).map_err(|e| e.to_string())
+    eframe::run_native("cs2imp", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx))))).map_err(|e| e.to_string())
 }
 
 fn is_bsp(p: &Path) -> bool {
@@ -64,8 +73,42 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+/// Dark theme with one accent colour, roomier spacing and slightly larger text.
+fn style(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = Color32::from_rgb(20, 22, 27);
+    v.extreme_bg_color = Color32::from_rgb(14, 15, 19);
+    v.faint_bg_color = Color32::from_rgb(26, 28, 34);
+    v.selection.bg_fill = ACCENT;
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 48, 59);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(60, 66, 82);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(76, 84, 104);
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(10.0, 10.0);
+        s.spacing.button_padding = egui::vec2(16.0, 7.0);
+        s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+        s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(15.0));
+        s.text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.0));
+    });
+}
+
+/// A small filled status dot.
+fn dot(ui: &mut egui::Ui, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    ui.painter().circle_filled(r.center(), 5.0, color);
+}
+
+fn status_row(ui: &mut egui::Ui, color: Color32, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        dot(ui, color);
+        ui.label(text);
+    });
+}
+
 impl App {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context) -> Self {
+        style(ctx);
         App { bsp: None, name: String::new(), trim: false, det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
     }
 
@@ -88,6 +131,12 @@ impl App {
         self.bsp = Some(p);
         self.notice = None;
         *lock(&self.shared) = Shared::default();
+    }
+
+    fn browse(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().set_title("Choose a Source 1 map").add_filter("Source 1 map", &["bsp"]).pick_file() {
+            self.load(p);
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -137,101 +186,136 @@ impl App {
         }
     }
 
+    fn drop_zone(&mut self, ui: &mut egui::Ui, busy: bool, hovering: bool) {
+        let (fill, border) = if hovering { (CARD_HOT, ACCENT) } else { (CARD, Color32::from_gray(70)) };
+        let framed = egui::Frame::group(ui.style()).fill(fill).stroke(egui::Stroke::new(1.5, border)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(92.0);
+            ui.vertical_centered(|ui| {
+                ui.add_space(12.0);
+                if hovering {
+                    ui.label(RichText::new("Release to load this map").size(18.0).strong().color(ACCENT));
+                } else if let Some(p) = &self.bsp {
+                    ui.label(RichText::new(file_name(p)).size(18.0).strong());
+                    ui.label(RichText::new("Drop another .bsp here, or click to change").weak());
+                } else {
+                    ui.label(RichText::new("Drop a .bsp here").size(18.0).strong());
+                    ui.label(RichText::new("or click to browse").weak());
+                }
+                ui.add_space(12.0);
+            });
+        });
+        let click = ui.interact(framed.response.rect, ui.id().with("drop_zone"), egui::Sense::click());
+        if !busy && click.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if !busy && click.clicked() {
+            self.browse();
+        }
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui, snap: &Snap, hovering: bool) {
         let busy = snap.running;
-        let ok = egui::Color32::from_rgb(70, 170, 90);
-        let warn = egui::Color32::from_rgb(220, 150, 40);
-        let bad = egui::Color32::from_rgb(210, 70, 70);
 
         ui.add_space(4.0);
-        ui.heading("cs2imp");
-        ui.label("Convert a Source 1 map (.bsp) into a Counter-Strike 2 addon project.");
-        ui.add_space(10.0);
+        ui.label(RichText::new("cs2imp").size(30.0).strong().color(ACCENT));
+        ui.label(RichText::new("Turn a Source 1 map (.bsp) into a Counter-Strike 2 addon project.").weak());
+        ui.add_space(4.0);
 
-        let zone_text = if hovering {
-            "Release to load this map".to_string()
-        } else if let Some(p) = &self.bsp {
-            format!("{}\ndrop another .bsp or click to change", file_name(p))
-        } else {
-            "Drop a .bsp here\nor click to browse".to_string()
-        };
-        let zone = egui::Button::new(egui::RichText::new(zone_text).size(16.0)).min_size(egui::vec2(ui.available_width(), 90.0));
-        if ui.add_enabled(!busy, zone).clicked() {
-            if let Some(p) = rfd::FileDialog::new().set_title("Choose a Source 1 map").add_filter("Source 1 map", &["bsp"]).pick_file() {
-                self.load(p);
-            }
-        }
-        ui.add_space(10.0);
+        self.drop_zone(ui, busy, hovering && !busy);
 
         if self.bsp.is_some() {
-            ui.horizontal(|ui| {
-                ui.label("Addon name:");
-                ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.name).desired_width(260.0));
+            egui::Frame::group(ui.style()).fill(CARD).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label("Addon name");
+                    ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.name).hint_text("addon name").desired_width(f32::INFINITY));
+                });
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.trim, "Trim geometry that runs outside the playable area"));
             });
-            ui.add_enabled(!busy, egui::Checkbox::new(&mut self.trim, "Trim geometry that runs outside the playable area"));
-            ui.add_space(6.0);
         }
 
-        let cs2 = self.det.cs2.clone();
-        let importer = self.det.importer;
-        match cs2 {
-            Some(p) => {
-                ui.colored_label(ok, format!("Counter-Strike 2 found: {}", p.display()));
-                if !importer {
-                    ui.colored_label(warn, "Valve's map importer isn't available here (it is Windows-only). The prepared map will be saved so you can import it later.");
+        // ---- environment status ----
+        egui::Frame::group(ui.style()).fill(CARD).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match self.det.cs2.clone() {
+                Some(p) => {
+                    status_row(ui, GREEN, &format!("Counter-Strike 2 found: {}", p.display()));
+                    if self.det.importer {
+                        status_row(ui, GREEN, "Valve's map importer is available");
+                    } else {
+                        status_row(ui, AMBER, "Valve's map importer isn't available here (it is Windows-only). The prepared map will be saved so you can import it later.");
+                    }
+                }
+                None => {
+                    status_row(ui, AMBER, "Counter-Strike 2 wasn't found. The prepared map will be saved so you can import it later.");
+                    if ui.add_enabled(!busy, egui::Button::new("Choose CS2 folder...")).clicked() {
+                        self.choose_cs2();
+                    }
                 }
             }
-            None => {
-                ui.colored_label(warn, "Counter-Strike 2 wasn't found. The prepared map will be saved so you can import it later.");
+            if let Some(n) = self.notice.clone() {
+                status_row(ui, RED, &n);
             }
-        }
-        if !busy && self.det.cs2.is_none() && ui.button("Choose CS2 folder...").clicked() {
-            self.choose_cs2();
-        }
-        if let Some(n) = self.notice.clone() {
-            ui.colored_label(bad, n);
-        }
-        ui.add_space(10.0);
+        });
 
+        // ---- the one big button ----
         let can_go = self.bsp.is_some() && !busy && !self.name.trim().is_empty();
-        if ui.add_enabled(can_go, egui::Button::new(egui::RichText::new("Convert").size(16.0)).min_size(egui::vec2(140.0, 34.0))).clicked() {
+        let go = egui::Button::new(RichText::new(if busy { "Converting..." } else { "Convert" }).size(17.0).strong().color(Color32::WHITE))
+            .fill(ACCENT)
+            .min_size(egui::vec2(ui.available_width(), 44.0));
+        if ui.add_enabled(can_go, go).clicked() {
             self.start(ui.ctx());
         }
-        ui.add_space(10.0);
 
         if busy {
             let frac = if snap.of == 0 { 0.0 } else { snap.step.saturating_sub(1) as f32 / snap.of as f32 };
-            ui.add(egui::ProgressBar::new(frac).text(format!("{}  ({} of {})", snap.label, snap.step.max(1), snap.of.max(1))).animate(true));
+            ui.add(egui::ProgressBar::new(frac).desired_height(20.0).fill(ACCENT).animate(true).text(format!("Step {} of {}", snap.step.max(1), snap.of.max(1))));
+            ui.label(RichText::new(format!("{}...", snap.label)).weak());
         }
 
         match &snap.result {
             Some(Ok(out)) => {
-                ui.colored_label(ok, egui::RichText::new(if out.imported { "Done. Your CS2 addon project is ready." } else { "Done. The prepared map is ready." }).size(16.0));
-                ui.monospace(out.addon_dir.display().to_string());
-                if !out.imported {
-                    ui.label("Run Valve's map importer on the prepared map when you're on a machine with the CS2 tools.");
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Open folder").clicked() {
-                        job::open_folder(&out.addon_dir);
+                egui::Frame::group(ui.style()).fill(CARD_OK).stroke(egui::Stroke::new(1.0, GREEN)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(if out.imported { "Done. Your CS2 addon project is ready." } else { "Done. The prepared map is ready." }).size(17.0).strong().color(GREEN));
+                    ui.monospace(out.addon_dir.display().to_string());
+                    if !out.imported {
+                        ui.label("Run Valve's map importer on the prepared map when you're on a machine with the CS2 tools.");
                     }
-                    if ui.button("Convert another map").clicked() {
-                        self.bsp = None;
-                        self.name.clear();
-                        *lock(&self.shared) = Shared::default();
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Open folder").clicked() {
+                            job::open_folder(&out.addon_dir);
+                        }
+                        if ui.button("Convert another map").clicked() {
+                            self.bsp = None;
+                            self.name.clear();
+                            *lock(&self.shared) = Shared::default();
+                        }
+                    });
                 });
             }
             Some(Err(e)) => {
-                ui.colored_label(bad, egui::RichText::new("This map couldn't be converted.").size(16.0));
-                ui.label(e.as_str());
-                ui.collapsing("Details", |ui| {
-                    egui::ScrollArea::vertical().max_height(180.0).stick_to_bottom(true).show(ui, |ui| {
-                        for l in &snap.log {
-                            ui.monospace(l.as_str());
+                egui::Frame::group(ui.style()).fill(CARD_BAD).stroke(egui::Stroke::new(1.0, RED)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("This map couldn't be converted.").size(17.0).strong().color(RED));
+                    ui.label(e.as_str());
+                    ui.horizontal(|ui| {
+                        if ui.button("Try again").clicked() {
+                            self.start(ui.ctx());
+                        }
+                        if ui.button("Open log folder").clicked() {
+                            job::open_folder(&job::work_dir());
                         }
                     });
-                    ui.label(format!("A copy is saved at {}", job::work_dir().join("last_run.log").display()));
+                    ui.collapsing("Details", |ui| {
+                        // a read-only text box so the log can be selected and copied
+                        let mut text = snap.log.join("\n");
+                        egui::ScrollArea::vertical().max_height(240.0).stick_to_bottom(true).show(ui, |ui| {
+                            ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(8));
+                        });
+                        ui.label(RichText::new(format!("A copy is saved at {}", job::work_dir().join("last_run.log").display())).weak());
+                    });
                 });
             }
             None => {}
@@ -252,6 +336,10 @@ impl eframe::App for App {
         if snap.running {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
-        egui::CentralPanel::default().show(ctx, |ui| self.draw(ui, &snap, hovering));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.draw(ui, &snap, hovering);
+            });
+        });
     }
 }

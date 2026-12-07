@@ -5,11 +5,12 @@ use crate::progress::Reporter;
 use crate::report;
 use crate::sky;
 use crate::vmf::Vmf;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_CONFIG: &str = r#"# cs2imp tool configuration
 # Each value is a command template. Placeholders:
@@ -142,7 +143,9 @@ fn pump(r: impl Read, mut f: impl FnMut(String)) {
     }
 }
 
-fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option<&str>, ok: &[i32], dry: bool) -> Result<(), String> {
+/// `yes`: answer "y" to any confirmation prompt the tool shows (Valve's importer asks before importing
+/// from a game folder it does not recognise, then waits; with no input it gives up with exit code -1).
+fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option<&str>, ok: &[i32], dry: bool, yes: bool) -> Result<(), String> {
     let args: Vec<String> = split_args(template).iter().map(|a| subst(a, vars)).collect();
     let Some((prog, rest)) = args.split_first() else {
         return Err("empty command template".into());
@@ -153,18 +156,47 @@ fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option
         return Ok(());
     }
     let mut cmd = Command::new(prog);
-    cmd.args(rest).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(rest).stdin(if yes { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     hide_window(&mut cmd);
     if let Some(c) = &cwd {
         cmd.current_dir(c);
     }
     let mut child = cmd.spawn().map_err(|e| format!("failed to start '{prog}': {e}"))?;
+    if yes {
+        if let Some(mut stdin) = child.stdin.take() {
+            std::thread::spawn(move || {
+                use std::io::Write;
+                for _ in 0..4 {
+                    if stdin.write_all(b"y\n").is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+    // Remember the last few lines the tool printed, so a failure can say what it last said.
+    let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+    fn keep(t: &Mutex<VecDeque<String>>, l: &str) {
+        let mut t = t.lock().unwrap_or_else(|e| e.into_inner());
+        if t.len() >= 8 {
+            t.pop_front();
+        }
+        t.push_back(l.to_string());
+    }
     let err_thread = child.stderr.take().map(|e| {
-        let s = say.clone();
-        std::thread::spawn(move || pump(e, |l| s.line(l)))
+        let (s, t) = (say.clone(), tail.clone());
+        std::thread::spawn(move || {
+            pump(e, |l| {
+                keep(&t, &l);
+                s.line(l)
+            })
+        })
     });
     if let Some(o) = child.stdout.take() {
-        pump(o, |l| say.line(l));
+        pump(o, |l| {
+            keep(&tail, &l);
+            say.line(l)
+        });
     }
     if let Some(t) = err_thread {
         let _ = t.join();
@@ -174,7 +206,10 @@ fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option
     if (ok.is_empty() && st.success()) || ok.contains(&code) {
         Ok(())
     } else {
-        Err(format!("'{prog}' exited with {st} (accepted codes: {ok:?})"))
+        let name = Path::new(prog).file_name().map_or(prog.clone(), |n| n.to_string_lossy().to_string());
+        let last: Vec<String> = tail.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
+        let said = if last.is_empty() { "It printed nothing before it stopped.".to_string() } else { format!("Its last output:\n{}", last.join("\n")) };
+        Err(format!("{name} stopped with exit code {code} (expected one of {ok:?}). {said}"))
     }
 }
 
@@ -260,7 +295,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
                     }
                 }
             } else {
-                run(&say, &cfg.decompile, &vars, None, &cfg.decompile_ok, a.dry_run)?;
+                run(&say, &cfg.decompile, &vars, None, &cfg.decompile_ok, a.dry_run, false)?;
             }
         }
         Input::Vmf(p) => {
@@ -273,7 +308,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.line("  (dry run: stopping after printing the external commands)");
         let mut v2 = vars.clone();
         v2.insert("map", a.map.clone());
-        run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, true)?;
+        run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, true, false)?;
         return Ok(());
     }
     fs::copy(&vmf_path, &raw_path).map_err(|e| format!("backup raw VMF: {e}"))?;
@@ -383,12 +418,12 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.step(5, STEPS, "Done");
         return Ok(());
     }
-    run(&say, &cfg.import, &vars, Some(&cfg.import_cwd), &cfg.import_ok, false)?;
+    run(&say, &cfg.import, &vars, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
     if let Some(name) = &sky_map {
         let mut v2 = vars.clone();
         v2.insert("map", name.clone());
         v2.insert("vmf", s(&maps_dir.join(format!("{name}.vmf"))));
-        run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, false)?;
+        run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
         say.line(sky::MANUAL_STEPS);
     }
 
@@ -425,6 +460,18 @@ mod tests {
         let vars = HashMap::from([("map", "kz_a".to_string()), ("s1game", "C:/my games/csgo".to_string())]);
         let a: Vec<String> = split_args("tool -src \"{s1game}\" maps/{map}.vmf").iter().map(|x| subst(x, &vars)).collect();
         assert_eq!(a, vec!["tool", "-src", "C:/my games/csgo", "maps/kz_a.vmf"]);
+    }
+
+    /// Valve's importer asks "continue? ('y')" and exits -1 if nobody answers.
+    #[cfg(unix)]
+    #[test]
+    fn confirmation_prompts_are_answered() {
+        let say = Reporter::with(|_| {});
+        let vars = HashMap::new();
+        let tool = "sh -c \"read a && test $a = y\"";
+        assert!(run(&say, tool, &vars, None, &[0], false, true).is_ok(), "answering y must satisfy the tool");
+        let e = run(&say, tool, &vars, None, &[0], false, false).unwrap_err();
+        assert!(e.contains("stopped with exit code 1"), "{e}");
     }
 
     #[test]

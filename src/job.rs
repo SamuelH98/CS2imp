@@ -133,10 +133,12 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
     let can_import = cs2.as_deref().map_or(false, importer_exists);
 
     // Source 1 side: use the real game folder if we have one, else a stub filled with the BSP's own files.
+    let used_stub = s1.is_none();
     let s1dir = match s1 {
         Some(p) => p,
         None => {
-            let d = work.join("s1game");
+            // Valve's importer expects the Source 1 game folder to be called "csgo" and asks before continuing if not.
+            let d = work.join("csgo");
             let _ = fs::remove_dir_all(&d);
             for (n, data) in &bsp.pak {
                 if n.contains("..") || n.starts_with('/') || n.contains(':') {
@@ -176,6 +178,13 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
         no_import: !can_import,
         sun_scale: 0.01,
         say: say.clone(),
+    })
+    .map_err(|e| {
+        if used_stub && can_import && e.contains("stopped with exit code") {
+            format!("{e}\n\nNo Source 1 CS:GO files were found on this PC, so the importer only had the {} files embedded in the map. If it needs textures or models from CS:GO's own game files, that can make it fail.", bsp.pak.len())
+        } else {
+            e
+        }
     })?;
     Ok(Outcome { addon_dir, imported: can_import })
 }
