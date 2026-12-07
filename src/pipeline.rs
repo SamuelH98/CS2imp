@@ -313,6 +313,8 @@ pub enum Input {
 pub struct ImportArgs {
     pub cs2game: PathBuf,
     pub s1game: PathBuf,
+    /// Real Source 1 install to pull game files from (materials, models). `s1game` is what the importer gets.
+    pub s1src: Option<PathBuf>,
     pub s1content: PathBuf,
     pub addon: String,
     pub map: String,
@@ -453,13 +455,34 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.line("  (cleanup skipped)");
     }
 
+    {
+        let (files, notes) = crate::assets::Files::open(a.s1src.as_deref(), bsp_pak.clone());
+        for n in notes {
+            say.line(n);
+        }
+        let want = crate::assets::wanted(&vmf);
+        let sum = crate::assets::extract(&files, &want, vmf.skyname().as_deref(), &a.s1content);
+        say.line(format!(
+            "  Source 1 files: wrote {} ({} materials, {} models used by the map)",
+            sum.written,
+            want.materials.len(),
+            want.models.len()
+        ));
+        if !sum.missing_materials.is_empty() {
+            say.line(format!("  {} materials not found in the game files (they will import as missing): {}", sum.missing_materials.len(), sum.missing_materials.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+        }
+        if !sum.missing_models.is_empty() {
+            say.line(format!("  {} models not found: {}", sum.missing_models.len(), sum.missing_models.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+        }
+    }
+
     say.step(3, STEPS, "Converting sky, lighting and probes");
     let mut sky_vmat_rel: Option<String> = None;
     if a.sky {
         match vmf.skyname() {
             None => say.line("  sky: map has no skyname"),
             Some(name) => {
-                let src = crate::skyconv::Source { dirs: vec![a.s1game.clone(), a.s1content.clone()], pak: std::mem::take(&mut bsp_pak) };
+                let src = crate::skyconv::Source { dirs: [Some(a.s1game.clone()), a.s1src.clone(), Some(a.s1content.clone())].into_iter().flatten().collect(), pak: std::mem::take(&mut bsp_pak) };
                 match crate::skyconv::convert(&src, &name, &addon_content, &crate::skyconv::SkyOpts::default()) {
                     Ok(r) => {
                         say.line(r.report.clone());

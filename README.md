@@ -68,6 +68,10 @@ Verified here, on the real map:
 * Panorama handedness (mirrored or not) is inferred from the engine's face names; if lettering or
   landmarks look mirrored in game, tell me and it's a one-line flip.
 
+## Game files (materials, textures, models)
+
+cs2imp reads the maps' needed Source 1 files itself from CS:GO's `pak01_dir.vpk` (install the separate **csgo legacy** app on Steam) and from loose folders, writes them into the importer's content folder, and hands Valve's importer a small `csgo` folder with no VPKs in it. This avoids `FATAL ERROR: ...pak01.vpk Failed to load file (invalid)!` from the importer. The log lists any material or model it could not find.
+
 ## Limits
 
 * The void/trim/cull passes need a sealed map with spawns. They refuse to run on leaks.

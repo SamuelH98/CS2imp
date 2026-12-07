@@ -2,6 +2,7 @@
 // Command-line use re-attaches to the parent terminal in `attach_parent_console`.
 #![cfg_attr(all(windows, feature = "gui", not(debug_assertions)), windows_subsystem = "windows")]
 
+mod assets;
 mod bsp;
 mod clean;
 mod decompile;
@@ -20,6 +21,7 @@ mod sky;
 mod skyconv;
 mod trim;
 mod vmf;
+mod vpk;
 mod vtf;
 
 use clean::Options;
@@ -294,6 +296,7 @@ fn cmd_import(a: &Args) -> Result<(), String> {
     pipeline::run_import(pipeline::ImportArgs {
         cs2game: PathBuf::from(req("cs2")?),
         s1game: PathBuf::from(req("s1")?),
+        s1src: None,
         s1content: PathBuf::from(req("s1-content")?),
         addon,
         map,

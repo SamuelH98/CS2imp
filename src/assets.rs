@@ -1,0 +1,353 @@
+//! Pull the Source 1 game files a map needs (materials, textures, models, sky faces) out of CS:GO's
+//! packs and loose folders and write them as loose files into the importer's content folder.
+//! Valve's importer then never has to mount `pak01_dir.vpk` itself, which is what fails on some installs
+//! (`FATAL ERROR: ...\pak01.vpk  Failed to load file (invalid)!`). This is the same idea as
+//! cs2-map-importer (https://github.com/LaplaceTor/cs2-map-importer), which extracts with VPKEdit.
+
+use crate::kv::Node;
+use crate::vmf::Vmf;
+use crate::vpk::Vpk;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Everything a file can come from, in priority order: the map's embedded files, loose folders, packs.
+pub struct Files {
+    pub pak: HashMap<String, Vec<u8>>,
+    pub dirs: Vec<PathBuf>,
+    pub vpks: Vec<Vpk>,
+}
+
+impl Files {
+    /// `game_dir` is the Source 1 game folder (the one with `gameinfo.txt` and `pak01_dir.vpk`).
+    pub fn open(game_dir: Option<&Path>, pak: HashMap<String, Vec<u8>>) -> (Files, Vec<String>) {
+        let mut notes = vec![];
+        let mut f = Files { pak, dirs: vec![], vpks: vec![] };
+        if let Some(d) = game_dir {
+            f.dirs.push(d.to_path_buf());
+            if let Ok(rd) = fs::read_dir(d) {
+                let mut packs: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().to_ascii_lowercase().ends_with("_dir.vpk")))
+                    .collect();
+                packs.sort();
+                for p in packs {
+                    match Vpk::open(&p) {
+                        Ok(v) => {
+                            notes.push(format!("  read {} ({} files)", p.display(), v.len()));
+                            f.vpks.push(v);
+                        }
+                        Err(e) => notes.push(format!("  warning: {}: {e}. Verify the game's files in Steam.", p.display())),
+                    }
+                }
+            }
+            if f.vpks.is_empty() {
+                notes.push(format!("  warning: no readable *_dir.vpk in {}; only loose files and the map's embedded files are available", d.display()));
+            }
+        }
+        (f, notes)
+    }
+
+    pub fn read(&self, rel: &str) -> Option<Vec<u8>> {
+        let rel = rel.replace('\\', "/");
+        let rel = rel.trim_start_matches('/');
+        if let Some(b) = self.pak.get(&rel.to_ascii_lowercase()) {
+            return Some(b.clone());
+        }
+        for d in &self.dirs {
+            if let Ok(b) = fs::read(d.join(rel)) {
+                return Some(b);
+            }
+        }
+        self.vpks.iter().find_map(|v| v.read(rel))
+    }
+
+    pub fn exists(&self, rel: &str) -> bool {
+        let rel = rel.replace('\\', "/");
+        self.pak.contains_key(&rel.to_ascii_lowercase()) || self.dirs.iter().any(|d| d.join(&rel).exists()) || self.vpks.iter().any(|v| v.contains(&rel))
+    }
+}
+
+/// Texture-valued keys of a VMT. Values that name another material (`include`) are followed too.
+fn vmt_refs(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut tex, mut inc) = (vec![], vec![]);
+    let toks: Vec<String> = quoted_tokens(text);
+    let mut i = 0;
+    while i + 1 < toks.len() {
+        let k = toks[i].to_ascii_lowercase();
+        let v = toks[i + 1].trim();
+        if k == "include" {
+            inc.push(v.replace('\\', "/"));
+            i += 2;
+            continue;
+        }
+        if let Some(name) = k.strip_prefix('$') {
+            let texture_key = name.ends_with("texture") || name.ends_with("texture2") || name.ends_with("map") || name.ends_with("map2") || name.ends_with("mask") || name == "detail" || name == "iris";
+            if texture_key && name != "envmap" && !v.is_empty() && !v.starts_with("env_cubemap") && !v.starts_with('[') && !v.starts_with('{') {
+                tex.push(v.replace('\\', "/").trim_end_matches(".vtf").to_string());
+            }
+        }
+        i += 1;
+    }
+    (tex, inc)
+}
+
+/// Quoted or bare words of a VMT, comments removed. Enough for key/value pairs; braces are dropped.
+fn quoted_tokens(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or("");
+        let mut chars = line.chars().peekable();
+        while let Some(&c) = chars.peek() {
+            if c == '"' {
+                chars.next();
+                let mut s = String::new();
+                for c in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                    s.push(c);
+                }
+                out.push(s);
+            } else if c.is_whitespace() || c == '{' || c == '}' {
+                chars.next();
+            } else {
+                let mut s = String::new();
+                while let Some(&c) = chars.peek() {
+                    if c.is_whitespace() || c == '"' || c == '{' || c == '}' {
+                        break;
+                    }
+                    s.push(c);
+                    chars.next();
+                }
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// Materials a `.mdl` uses: every `<cdmaterials dir>/<texture name>` pair that exists as a VMT.
+fn mdl_materials(mdl: &[u8], exists: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let i32_at = |o: usize| mdl.get(o..o + 4).map(|b| i32::from_le_bytes(b.try_into().unwrap()));
+    let cstr_at = |o: usize| -> Option<String> {
+        let s = mdl.get(o..)?;
+        let n = s.iter().position(|&c| c == 0)?;
+        Some(String::from_utf8_lossy(&s[..n]).to_string())
+    };
+    if mdl.get(0..4) != Some(b"IDST") {
+        return vec![];
+    }
+    let (Some(ntex), Some(texidx), Some(ncd), Some(cdidx)) = (i32_at(204), i32_at(208), i32_at(212), i32_at(216)) else {
+        return vec![];
+    };
+    let mut dirs = vec![];
+    for k in 0..ncd.max(0) as usize {
+        if let Some(off) = i32_at(cdidx as usize + k * 4) {
+            if let Some(s) = cstr_at(off as usize) {
+                dirs.push(s.replace('\\', "/").trim_matches('/').to_string());
+            }
+        }
+    }
+    let mut out = vec![];
+    for k in 0..ntex.max(0) as usize {
+        let base = texidx as usize + k * 64;
+        let Some(rel) = i32_at(base) else { continue };
+        let Some(name) = cstr_at((base as i64 + rel as i64).max(0) as usize) else { continue };
+        let name = name.replace('\\', "/");
+        for d in &dirs {
+            let m = if d.is_empty() { name.clone() } else { format!("{d}/{name}") };
+            if exists(&format!("materials/{m}.vmt")) {
+                out.push(m);
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub struct Wanted {
+    pub materials: HashSet<String>,
+    pub models: HashSet<String>,
+}
+
+/// Materials on brush sides and displacements, and models on entities.
+pub fn wanted(vmf: &Vmf) -> Wanted {
+    let mut w = Wanted { materials: HashSet::new(), models: HashSet::new() };
+    fn walk(n: &Node, w: &mut Wanted) {
+        if n.name.eq_ignore_ascii_case("side") {
+            if let Some(m) = n.get("material") {
+                if !m.is_empty() {
+                    w.materials.insert(m.replace('\\', "/").to_ascii_lowercase());
+                }
+            }
+        }
+        if let Some(m) = n.get("model") {
+            if m.to_ascii_lowercase().ends_with(".mdl") {
+                w.models.insert(m.replace('\\', "/").to_ascii_lowercase());
+            }
+        }
+        for c in &n.children {
+            walk(c, w);
+        }
+    }
+    for r in &vmf.roots {
+        walk(r, &mut w);
+    }
+    w
+}
+
+#[derive(Default, Debug)]
+pub struct Summary {
+    pub written: usize,
+    pub missing_materials: Vec<String>,
+    pub missing_models: Vec<String>,
+}
+
+const SKY_FACES: [&str; 6] = ["ft", "bk", "lf", "rt", "up", "dn"];
+
+/// Write everything `want` (plus the sky) needs into `out` (the importer's Source 1 content folder).
+/// Files already present under `out` are left alone.
+pub fn extract(files: &Files, want: &Wanted, skyname: Option<&str>, out: &Path) -> Summary {
+    let mut sum = Summary::default();
+    let mut done: HashSet<String> = HashSet::new();
+    let mut put = |rel: &str, sum: &mut Summary| -> bool {
+        let key = rel.to_ascii_lowercase();
+        if !done.insert(key.clone()) {
+            return true;
+        }
+        let dest = out.join(&key);
+        if dest.exists() {
+            return true;
+        }
+        match files.read(&key) {
+            Some(b) => {
+                if let Some(p) = dest.parent() {
+                    let _ = fs::create_dir_all(p);
+                }
+                if fs::write(&dest, b).is_ok() {
+                    sum.written += 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            None => false,
+        }
+    };
+
+    let mut queue: VecDeque<String> = want.materials.iter().cloned().collect();
+    if let Some(s) = skyname {
+        for f in SKY_FACES {
+            queue.push_back(format!("skybox/{}{}", s.to_ascii_lowercase(), f));
+        }
+    }
+    for m in &want.models {
+        let stem = m.trim_end_matches(".mdl").to_string();
+        if put(m, &mut sum) {
+            for ext in ["vvd", "dx90.vtx", "dx80.vtx", "sw.vtx", "phy"] {
+                put(&format!("{stem}.{ext}"), &mut sum);
+            }
+            if let Some(b) = files.read(m) {
+                for mat in mdl_materials(&b, &|p| files.exists(p)) {
+                    queue.push_back(mat.to_ascii_lowercase());
+                }
+            }
+        } else {
+            sum.missing_models.push(m.clone());
+        }
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    while let Some(m) = queue.pop_front() {
+        if !seen.insert(m.clone()) {
+            continue;
+        }
+        let vmt = format!("materials/{m}.vmt");
+        if m.starts_with("tools/") {
+            continue;
+        }
+        if put(&vmt, &mut sum) {
+            if let Some(b) = files.read(&vmt) {
+                let (tex, inc) = vmt_refs(&String::from_utf8_lossy(&b));
+                for t in tex {
+                    put(&format!("materials/{}.vtf", t.to_ascii_lowercase()), &mut sum);
+                }
+                for i in inc {
+                    let i = i.to_ascii_lowercase();
+                    let i = i.strip_prefix("materials/").unwrap_or(&i).trim_end_matches(".vmt").to_string();
+                    queue.push_back(i);
+                }
+            }
+        } else if put(&format!("materials/{m}.vtf"), &mut sum) {
+            // a bare texture without a material (sky faces are looked up this way)
+        } else if !m.starts_with("skybox/") {
+            sum.missing_materials.push(m.clone());
+        }
+        // sky faces and any material whose texture shares its name
+        put(&format!("materials/{m}.vtf"), &mut sum);
+    }
+    sum.missing_materials.sort();
+    sum.missing_models.sort();
+    sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vmt_texture_keys_and_includes() {
+        let (tex, inc) = vmt_refs("\"LightmappedGeneric\"\n{\n\t\"$basetexture\" \"de_dust/Wall01\"\n\t$bumpmap de_dust/wall01_normal // c\n\t\"$envmap\" \"env_cubemap\"\n\t\"$surfaceprop\" \"rock\"\n}\n");
+        assert_eq!(tex, vec!["de_dust/Wall01", "de_dust/wall01_normal"]);
+        assert!(inc.is_empty());
+        let (_, inc) = vmt_refs("\"patch\" { \"include\" \"materials/a/b.vmt\" }");
+        assert_eq!(inc, vec!["materials/a/b.vmt"]);
+    }
+
+    #[test]
+    fn collects_materials_and_models_from_a_vmf() {
+        let v = Vmf::parse("world { solid { side { \"material\" \"DE_DUST/Wall01\" } side { \"material\" \"TOOLS/TOOLSNODRAW\" } } }\nentity { \"classname\" \"prop_static\" \"model\" \"models/props/Crate.mdl\" }\n").unwrap();
+        let w = wanted(&v);
+        assert!(w.materials.contains("de_dust/wall01") && w.materials.contains("tools/toolsnodraw"));
+        assert!(w.models.contains("models/props/crate.mdl"));
+    }
+
+    #[test]
+    fn extracts_materials_and_their_textures_from_a_pack_and_a_loose_folder() {
+        let tmp = std::env::temp_dir().join(format!("cs2imp_assets_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let game = tmp.join("game");
+        let out = tmp.join("out");
+        fs::create_dir_all(game.join("materials/a")).unwrap();
+        fs::write(game.join("materials/a/wall.vmt"), "\"LightmappedGeneric\" { \"$basetexture\" \"a/wall_d\" \"$bumpmap\" \"a/wall_n\" }").unwrap();
+        fs::write(game.join("materials/a/wall_d.vtf"), b"VTF-d").unwrap();
+        let mut pak = HashMap::new();
+        pak.insert("materials/a/wall_n.vtf".to_string(), b"VTF-n".to_vec());
+        let (files, _) = Files::open(Some(&game), pak);
+        let w = Wanted { materials: ["a/wall".to_string(), "a/ghost".to_string()].into_iter().collect(), models: HashSet::new() };
+        let s = extract(&files, &w, None, &out);
+        assert_eq!(s.missing_materials, vec!["a/ghost"]);
+        for f in ["materials/a/wall.vmt", "materials/a/wall_d.vtf", "materials/a/wall_n.vtf"] {
+            assert!(out.join(f).exists(), "{f} not written");
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reads_material_names_from_a_minimal_mdl() {
+        let mut m = vec![0u8; 300];
+        m[0..4].copy_from_slice(b"IDST");
+        let put = |m: &mut Vec<u8>, o: usize, v: i32| m[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        put(&mut m, 204, 1); // numtextures
+        put(&mut m, 208, 224); // textureindex
+        put(&mut m, 212, 1); // numcdtextures
+        put(&mut m, 216, 240); // cdtextureindex
+        put(&mut m, 224, 40); // texture name at 224+40 = 264
+        put(&mut m, 240, 270); // cd dir at 270
+        m[264..269].copy_from_slice(b"crate");
+        m[270..281].copy_from_slice(b"models/box/");
+        let got = mdl_materials(&m, &|p| p == "materials/models/box/crate.vmt");
+        assert_eq!(got, vec!["models/box/crate"]);
+    }
+}

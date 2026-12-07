@@ -84,51 +84,6 @@ pub fn find_s1(cs2: &Option<PathBuf>) -> Option<PathBuf> {
     cands.into_iter().find(|p| p.join("gameinfo.txt").exists())
 }
 
-/// Valve's importer fails on a Source 1 game path with spaces, e.g.
-/// `...\csgo legacy\csgo\pak01.vpk  Failed to load file (invalid)!`. On Windows, link the real folder
-/// into our work folder (no spaces, leaf named `csgo`, as the importer expects) with a directory junction,
-/// which needs no admin rights. cs2-map-importer does the same with a symlink.
-fn no_space_game_dir(work: &Path, real: &Path, say: &Reporter) -> PathBuf {
-    if !real.to_string_lossy().contains(' ') {
-        return real.to_path_buf();
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let dir = work.join("s1link");
-        let link = dir.join("csgo");
-        let _ = fs::create_dir_all(&dir);
-        let _ = fs::remove_dir(&link); // removes only the junction, never its target
-        let (l, r) = (windowsify(&link.to_string_lossy()), windowsify(&real.to_string_lossy()));
-        let mut cmd = Command::new("cmd");
-        cmd.raw_arg(format!("/C mklink /J \"{l}\" \"{r}\""));
-        pipeline::hide_window(&mut cmd);
-        if cmd.stdout(Stdio::null()).stderr(Stdio::null()).status().map_or(false, |s| s.success()) && link.join("gameinfo.txt").exists() {
-            say.line(format!("(linked {} -> {} so the importer sees a path without spaces)", link.display(), real.display()));
-            return link;
-        }
-        say.line(format!("warning: could not link {}; the importer may fail on the space in its path", real.display()));
-    }
-    let _ = (work, say);
-    real.to_path_buf()
-}
-
-/// Cheap sanity check of the Source 1 pack file, so a broken install is reported instead of a cryptic importer crash.
-fn vpk_problem(s1dir: &Path) -> Option<String> {
-    let dir = s1dir.join("pak01_dir.vpk");
-    let bytes = fs::read(&dir).ok().map(|b| b.into_iter().take(12).collect::<Vec<u8>>());
-    match bytes {
-        None => Some(format!("{} is missing; verify the game's files in Steam", dir.display())),
-        Some(b) if b.len() < 12 || b[0..4] != [0x34, 0x12, 0xAA, 0x55] => {
-            Some(format!("{} is not a valid VPK; verify the game's files in Steam", dir.display()))
-        }
-        Some(_) => {
-            let n = fs::read_dir(s1dir).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("pak01_0")).count()).unwrap_or(0);
-            (n == 0).then(|| format!("no pak01_000.vpk next to {}; the download looks incomplete, verify the game's files in Steam", dir.display()))
-        }
-    }
-}
-
 pub fn importer_exists(cs2: &Path) -> bool {
     cs2.join("game/bin/win64/source1import.exe").exists()
 }
@@ -190,34 +145,30 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
     let s1 = req.s1.clone().or_else(|| find_s1(&cs2));
     let can_import = cs2.as_deref().map_or(false, importer_exists);
 
-    // Source 1 side: use the real game folder if we have one, else a stub filled with the BSP's own files.
+    // Source 1 side. Valve's importer always gets a small folder of our own called "csgo" (it expects that name
+    // and fails on a space in the path or when it has to mount CS:GO's pak01_dir.vpk). The real install, when
+    // there is one, is only used to extract the files this map needs (see assets.rs).
     let used_stub = s1.is_none();
-    let s1dir = match s1 {
-        Some(p) => {
-            if let Some(w) = vpk_problem(&p) {
-                say.line(format!("warning: {w}"));
+    let s1dir = {
+        let d = work.join("csgo");
+        let _ = fs::remove_dir_all(&d);
+        for (n, data) in &bsp.pak {
+            if n.contains("..") || n.starts_with('/') || n.contains(':') {
+                continue;
             }
-            no_space_game_dir(&work, &p, &say)
-        }
-        None => {
-            // Valve's importer expects the Source 1 game folder to be called "csgo" and asks before continuing if not.
-            let d = work.join("csgo");
-            let _ = fs::remove_dir_all(&d);
-            for (n, data) in &bsp.pak {
-                if n.contains("..") || n.starts_with('/') || n.contains(':') {
-                    continue;
-                }
-                let p = d.join(n);
-                if let Some(par) = p.parent() {
-                    let _ = fs::create_dir_all(par);
-                }
-                let _ = fs::write(p, data);
+            let p = d.join(n);
+            if let Some(par) = p.parent() {
+                let _ = fs::create_dir_all(par);
             }
-            fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-            fs::write(d.join("gameinfo.txt"), "\"GameInfo\"\n{\n\tgame \"csgo\"\n\tFileSystem\n\t{\n\t\tSteamAppId 730\n\t\tSearchPaths\n\t\t{\n\t\t\tgame |gameinfo_path|.\n\t\t}\n\t}\n}\n").map_err(|e| e.to_string())?;
-            say.line(format!("(no Source 1 game folder found: using the {} files embedded in the BSP)", bsp.pak.len()));
-            d
+            let _ = fs::write(p, data);
         }
+        fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        fs::write(d.join("gameinfo.txt"), "\"GameInfo\"\n{\n\tgame \"csgo\"\n\tFileSystem\n\t{\n\t\tSteamAppId 730\n\t\tSearchPaths\n\t\t{\n\t\t\tgame |gameinfo_path|.\n\t\t}\n\t}\n}\n").map_err(|e| e.to_string())?;
+        match &s1 {
+            Some(p) => say.line(format!("Source 1 game files: {} (extracted as needed; the importer gets a clean copy of the folder)", p.display())),
+            None => say.line(format!("(no Source 1 game folder found: using the {} files embedded in the BSP)", bsp.pak.len())),
+        }
+        d
     };
     let cs2dir = cs2.clone().unwrap_or_else(|| work.join("prepared"));
     let addon_dir = cs2dir.join("content/csgo_addons").join(&name);
@@ -225,6 +176,7 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
     pipeline::run_import(ImportArgs {
         cs2game: cs2dir,
         s1game: s1dir,
+        s1src: s1,
         s1content: work.join("s1content"),
         addon: name.clone(),
         map: name.clone(),
