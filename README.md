@@ -35,6 +35,7 @@ Needs Rust. The window uses `eframe`/`egui` and `rfd`. On Linux install `libgtk-
 | Faces that run into the void | `--trim` | Clips brushes that cross the playable region's padded bounding box with an axis-aligned plane (stays convex; new face is nodraw). |
 | Buried leftover brushes | `clean` (default) | Flood-fills playable air from spawns **and `info_teleport_destination`s**; removes brushes with no air near them. |
 | Nodraw / hidden faces | `--cull-faces` | Retextures faces that never touch playable air to nodraw. |
+| Brush entities in the wrong place | decompiler (always) | A compiled brush entity with an origin brush stores its geometry relative to its `origin`. The decompiler now moves it back (texture shift compensated) and rebuilds the `TOOLS/TOOLSORIGIN` brush, so triggers, doors and rotators land where they were instead of at the world origin. |
 | Slivers, degenerate brushes | `clean` (default) | Thresholds `--min-volume`, `--min-thickness`. |
 
 ## Typical use

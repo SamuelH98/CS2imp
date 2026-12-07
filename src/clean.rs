@@ -147,7 +147,7 @@ impl Cells {
             }
         }
     }
-    fn get(&self, c: C3) -> bool {
+    pub(crate) fn get(&self, c: C3) -> bool {
         let (k, w, m) = Self::loc(c);
         self.m.get(&k).map_or(false, |ch| ch[w] & m != 0)
     }
@@ -182,7 +182,7 @@ impl Grid {
             self.o.z + (c.2 as f64 + 0.5) * self.s,
         )
     }
-    fn cell_of(&self, p: V3) -> C3 {
+    pub(crate) fn cell_of(&self, p: V3) -> C3 {
         let f = |v: f64, o: f64, n: i32| (((v - o) / self.s).floor() as i64).clamp(0, n as i64 - 1) as i32;
         (f(p.x, self.o.x, self.n.0), f(p.y, self.o.y, self.n.1), f(p.z, self.o.z, self.n.2))
     }
@@ -191,7 +191,7 @@ impl Grid {
     }
     /// Does the voxel box at `c` (inflated by `extra`) overlap the brush's half-spaces?
     /// Conservative: may over-report, never under-reports.
-    fn hits(&self, b: &Brush, c: V3, extra: f64) -> bool {
+    pub(crate) fn hits(&self, b: &Brush, c: V3, extra: f64) -> bool {
         let h = 0.5 * self.s;
         b.planes
             .iter()
@@ -233,7 +233,7 @@ fn rasterize(grid: &Grid, b: &Brush, solid: &mut Cells) {
 }
 
 /// Is any sample of this face next to playable air? Samples are spread across the polygon.
-fn side_exposed(grid: &Grid, air: &Cells, pl: &crate::geom::Plane, poly: &[V3]) -> bool {
+pub(crate) fn side_exposed(grid: &Grid, air: &Cells, pl: &crate::geom::Plane, poly: &[V3]) -> bool {
     let c = poly.iter().fold(v3(0.0, 0.0, 0.0), |a, v| a + *v) / poly.len() as f64;
     let up = if pl.n.z.abs() < 0.9 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) };
     let u = pl.n.cross(up).norm();
@@ -698,4 +698,43 @@ impl Fill {
         });
         acc
     }
+}
+
+/// Flood-fill seeds: spawns, teleport destinations and sky cameras.
+pub(crate) fn fill_seeds(vmf: &Vmf) -> Vec<V3> {
+    let mut seeds = vmf.spawns();
+    seeds.extend(vmf.sky_cameras());
+    seeds
+}
+
+/// Retexture every world side that no playable air can see to nodraw. Runs on its own fill so it can be
+/// used after geometry was changed (the side indexes of a trimmed or split brush are different).
+/// Returns the number of sides changed.
+pub fn cull_faces(vmf: &mut Vmf, voxel: f64) -> Result<usize, String> {
+    let seeds = fill_seeds(vmf);
+    if vmf.spawns().is_empty() {
+        return Err("face cull needs info_player_* spawns".into());
+    }
+    let brushes = vmf.brushes();
+    let alive = vec![true; brushes.len()];
+    let fill = build_fill(&brushes, &alive, &seeds, voxel)?;
+    let mut culled: Vec<(String, usize)> = Vec::new();
+    for b in brushes.iter() {
+        if !b.world || b.disp || b.geo.faces < 4 {
+            continue;
+        }
+        for (si, pl) in b.planes.iter().enumerate() {
+            let poly = &b.geo.polys[si];
+            if poly.len() < 3 || b.materials[si].to_ascii_lowercase().starts_with("tools/") {
+                continue;
+            }
+            if !side_exposed(&fill.grid, &fill.air, pl, poly) {
+                culled.push((b.id.clone(), si));
+            }
+        }
+    }
+    for (id, si) in &culled {
+        vmf.set_side_material(id, *si, "TOOLS/TOOLSNODRAW");
+    }
+    Ok(culled.len())
 }

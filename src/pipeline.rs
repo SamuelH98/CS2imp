@@ -501,6 +501,17 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
                 Ok(t) => say.line(format!("  trim: {} brushes cut to the playable region", t.trimmed.len())),
                 Err(e) => say.line(format!("  trim skipped: {e}")),
             }
+            // per brush: keep only what the playable space sees (+ wall thickness), split brushes that are
+            // seen in separate places, then hide whatever face is left that nothing can see
+            let so = crate::shrink::ShrinkOptions { voxel: a.opts.voxel, ..Default::default() };
+            match crate::shrink::run(&mut vmf, &so) {
+                Ok(r) => say.line(format!("  shrink: {} of {} brushes cut down to what is visible", r.shrunk.len(), r.brushes_seen)),
+                Err(e) => say.line(format!("  shrink skipped: {e}")),
+            }
+            match clean::cull_faces(&mut vmf, a.opts.voxel.min(4.0)) {
+                Ok(n) => say.line(format!("  face cull: {n} hidden faces set to nodraw")),
+                Err(e) => say.line(format!("  face cull skipped: {e}")),
+            }
         }
     } else {
         say.line("  (cleanup skipped)");

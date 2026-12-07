@@ -61,7 +61,7 @@ fn cut_points(axis: usize, sign: f64, v: f64) -> [V3; 3] {
     }
 }
 
-fn clip_solid(solid: &mut Node, axis: usize, sign: f64, v: f64, next_id: &mut u64) {
+pub(crate) fn clip_solid(solid: &mut Node, axis: usize, sign: f64, v: f64, next_id: &mut u64) {
     let p = cut_points(axis, sign, v);
     let pt = |q: V3| format!("({} {} {})", fmt(q.x), fmt(q.y), fmt(q.z));
     let mut side = Node::new("side");
@@ -89,7 +89,7 @@ fn clip_solid(solid: &mut Node, axis: usize, sign: f64, v: f64, next_id: &mut u6
     }
 }
 
-fn trim_solid(solid: &mut Node, lo: V3, hi: V3, next_id: &mut u64) -> usize {
+pub(crate) fn trim_solid(solid: &mut Node, lo: V3, hi: V3, next_id: &mut u64) -> usize {
     if solid.kids("side").any(|s| s.kids("dispinfo").next().is_some()) {
         return 0;
     }

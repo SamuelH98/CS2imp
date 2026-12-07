@@ -19,6 +19,7 @@ mod progress;
 mod report;
 mod sky;
 mod skyconv;
+mod shrink;
 mod trim;
 mod vmf;
 mod vpk;
@@ -43,7 +44,7 @@ USAGE:
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
                 [--no-sky] [--no-lighting] [--no-probes] [--sun-scale 0.01]
   cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
-  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--trim]
+  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--no-trim]
                                   the same one-step conversion, from the command line
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
@@ -57,7 +58,7 @@ CLEAN OPTIONS:
   --no-tumors  --no-void  --no-buried     disable a pass
   --min-volume <f>      tumor volume threshold, units^3   (default 1.0)
   --min-thickness <f>   sliver thickness threshold         (default 0.1)
-  --trim                clip brushes that run past the playable region (geometric cut, keeps --void-depth margin)
+  --trim                clip brushes to the playable region: global box, then per-brush shrink/split, then hide unseen faces
   --cull-faces          retexture sides that never see playable air to nodraw (opt-in, use --voxel 4)
   --void-depth <f>      keep brushes this close to playable air (default 128)
   --voxel <f>           flood fill voxel size              (default 8)
@@ -140,6 +141,14 @@ fn cmd_clean(a: &Args) -> Result<(), String> {
         for (id, n) in tr.trimmed.iter().take(20) {
             println!("    brush {id}: {n} cut(s)");
         }
+        let so = shrink::ShrinkOptions { voxel: opts.voxel, ..Default::default() };
+        let sr = shrink::run(&mut v, &so)?;
+        println!("  shrink: {} of {} brushes cut down to what the playable space sees", sr.shrunk.len(), sr.brushes_seen);
+        for (id, pieces, cuts) in sr.shrunk.iter().take(20) {
+            println!("    brush {id}: {pieces} piece(s), {cuts} cut(s)");
+        }
+        let n = clean::cull_faces(&mut v, opts.voxel.min(4.0))?;
+        println!("  face cull: {n} hidden faces set to nodraw");
     }
     let after = report::stats(&v);
     report::print_report(&rep);
@@ -324,7 +333,7 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             name: a.val.get("name").cloned().unwrap_or(stem),
             cs2: a.val.get("cs2").map(PathBuf::from),
             s1: a.val.get("s1").map(PathBuf::from),
-            trim: a.sw.contains("trim"),
+            trim: !a.sw.contains("no-trim"),
             bsp,
         },
         progress::Reporter::console(),

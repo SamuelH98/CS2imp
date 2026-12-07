@@ -167,20 +167,57 @@ impl Ctx {
     }
 
     fn axes(&self, texinfo: i32) -> (String, String) {
+        self.axes_at(texinfo, v3(0.0, 0.0, 0.0))
+    }
+
+    /// Texture axes for a brush moved by `off`: the shift absorbs the move so the texture does not slide.
+    fn axes_at(&self, texinfo: i32, off: V3) -> (String, String) {
         let Some(t) = usize::try_from(texinfo).ok().and_then(|i| self.texinfo.get(i)) else {
             return ("[1 0 0 0] 0.25".into(), "[0 -1 0 0] 0.25".into());
         };
-        (axis(&t.u, v3(1.0, 0.0, 0.0)), axis(&t.v, v3(0.0, -1.0, 0.0)))
+        (axis(&shifted(&t.u, off), v3(1.0, 0.0, 0.0)), axis(&shifted(&t.v, off), v3(0.0, -1.0, 0.0)))
+    }
+
+    /// The tool-textured cube vbsp removed from a brush entity, rebuilt around `origin`.
+    fn origin_brush(&mut self, origin: V3) -> Option<Node> {
+        let h = 8.0;
+        let (lo, hi) = (origin - v3(h, h, h), origin + v3(h, h, h));
+        let c = |x: f64, y: f64, z: f64| v3(x, y, z);
+        // three points per face, clockwise seen from outside (the winding Hammer writes)
+        let faces: [[V3; 3]; 6] = [
+            [c(lo.x, hi.y, hi.z), c(hi.x, hi.y, hi.z), c(hi.x, lo.y, hi.z)],
+            [c(lo.x, lo.y, lo.z), c(hi.x, lo.y, lo.z), c(hi.x, hi.y, lo.z)],
+            [c(lo.x, hi.y, hi.z), c(lo.x, lo.y, hi.z), c(lo.x, lo.y, lo.z)],
+            [c(hi.x, hi.y, lo.z), c(hi.x, lo.y, lo.z), c(hi.x, lo.y, hi.z)],
+            [c(hi.x, lo.y, lo.z), c(lo.x, lo.y, lo.z), c(lo.x, lo.y, hi.z)],
+            [c(hi.x, hi.y, hi.z), c(lo.x, hi.y, hi.z), c(lo.x, hi.y, lo.z)],
+        ];
+        let mut solid = Node::new("solid");
+        solid.props.push(("id".into(), self.id()));
+        for f in faces {
+            solid.children.push(self.side_node(f, -1, "TOOLS/TOOLSORIGIN".to_string()));
+        }
+        self.stats.sides += 6;
+        Some(solid)
     }
 
     /// Build one VMF `solid` from a BSP brush. `None` when the brush has no volume.
     fn solid(&mut self, bi: usize) -> Option<Node> {
+        self.solid_at(bi, v3(0.0, 0.0, 0.0))
+    }
+
+    /// Like `solid`, moved by `off`. A compiled brush entity that had an origin brush stores its geometry
+    /// relative to that origin (vbsp subtracts it and writes it back as the entity's `origin` key), so the
+    /// decompiler has to add it again or the entity ends up near the world origin instead of where it was.
+    fn solid_at(&mut self, bi: usize, off: V3) -> Option<Node> {
         let br = self.brushes.get(bi)?;
         let (first, n) = (br.first, br.num);
         let recs: Vec<usize> = (first..first + n).filter(|&i| i < self.sides.len() && !self.sides[i].bevel).collect();
         let mut planes: Vec<Plane> = Vec::with_capacity(recs.len());
         for &i in &recs {
-            planes.push(*self.planes.get(self.sides[i].plane)?);
+            let mut pl = *self.planes.get(self.sides[i].plane)?;
+            pl.d += pl.n.dot(off);
+            planes.push(pl);
         }
         if planes.len() < 4 {
             return None;
@@ -211,7 +248,7 @@ impl Ctx {
                 _ => {}
             }
             let rec_tex = self.sides[si].texinfo;
-            let (ua, va) = self.axes(rec_tex);
+            let (ua, va) = self.axes_at(rec_tex, off);
             let mut side = Node::new("side");
             side.props.push(("id".into(), self.id()));
             side.props.push(("plane".into(), format!("({}) ({}) ({})", vec3s(p[0].x, p[0].y, p[0].z), vec3s(p[1].x, p[1].y, p[1].z), vec3s(p[2].x, p[2].y, p[2].z))));
@@ -354,6 +391,12 @@ impl Ctx {
         node.children.extend([normals, dist, offs, offn, alpha, tags, allowed]);
         Some(node)
     }
+}
+
+/// Texture vector after the brush it belongs to moves by `off` (u = dot(p, a) + shift).
+fn shifted(v: &[f32; 4], off: V3) -> [f32; 4] {
+    let d = v[0] as f64 * off.x + v[1] as f64 * off.y + v[2] as f64 * off.z;
+    [v[0], v[1], v[2], (v[3] as f64 - d) as f32]
 }
 
 /// `[ax ay az shift] scale` from a BSP texture vector (which stores axis / scale).
@@ -678,9 +721,12 @@ pub fn decompile(b: &[u8], map_name: &str) -> Result<Decompiled, String> {
         }
         if let Some(mi) = model_idx {
             let mut got = 0;
+            // geometry is stored relative to the entity's origin; move it back to where it was in the map
+            let origin = node.get("origin").and_then(crate::vmf::parse_origin);
+            let off = origin.unwrap_or(v3(0.0, 0.0, 0.0));
             if let Some(&head) = model_heads.get(mi) {
                 for bi in model_brushes(head, &nodes, &leafs, &leafbrushes) {
-                    if let Some(s) = cx.solid(bi) {
+                    if let Some(s) = cx.solid_at(bi, off) {
                         node.children.push(s);
                         got += 1;
                     }
@@ -689,6 +735,11 @@ pub fn decompile(b: &[u8], map_name: &str) -> Result<Decompiled, String> {
             if got == 0 {
                 cx.stats.dropped += 1;
                 continue;
+            }
+            if let Some(o) = origin {
+                if let Some(ob) = cx.origin_brush(o) {
+                    node.children.push(ob);
+                }
             }
             cx.stats.brush_entities += 1;
         }
@@ -996,6 +1047,48 @@ pub(crate) mod tests {
             b.disp([300.0, 64.0, 16.0], 2, 8.0);
         }
         build_bsp(version, &b, ENTS, prop)
+    }
+
+    #[test]
+    fn brush_entity_origin_is_added_back_and_gets_an_origin_brush() {
+        let ents = "{\n\"classname\" \"worldspawn\"\n}\n\
+{\n\"classname\" \"info_player_terrorist\"\n\"origin\" \"32 32 8\"\n}\n\
+{\n\"classname\" \"func_door_rotating\"\n\"origin\" \"1000 2000 300\"\n\"model\" \"*1\"\n}\n";
+        let mut b = Builder::default();
+        b.cube([0.0; 3], [64.0; 3], [0, 0, 0, 0, 0, 2], false, false);
+        b.cube([200.0, 0.0, 0.0], [264.0, 64.0, 16.0], [0; 6], false, false);
+        b.cube([-16.0, -16.0, -16.0], [16.0, 16.0, 16.0], [0; 6], false, false); // model 1, stored around its origin
+        let d = decompile(&build_bsp(21, &b, ents, false), "testmap").unwrap();
+        let v = parse(&d);
+        let door = v.roots.iter().find(|n| n.get("classname") == Some("func_door_rotating")).unwrap();
+        assert_eq!(door.get("origin"), Some("1000 2000 300"));
+        let mut real = None;
+        let mut origin_brush = None;
+        for s in door.kids("solid") {
+            let br = crate::vmf::brush_from_node(s, false, "func_door_rotating", 0).unwrap();
+            if br.materials.iter().all(|m| m == "TOOLS/TOOLSORIGIN") {
+                origin_brush = Some(br);
+            } else {
+                real = Some(br);
+            }
+        }
+        let real = real.expect("door geometry");
+        assert!((real.geo.min.x - 984.0).abs() < 1e-3 && (real.geo.max.x - 1016.0).abs() < 1e-3, "{:?} {:?}", real.geo.min, real.geo.max);
+        assert!((real.geo.min.z - 284.0).abs() < 1e-3 && (real.geo.max.z - 316.0).abs() < 1e-3);
+        let ob = origin_brush.expect("origin brush rebuilt");
+        assert_eq!(ob.geo.faces, 6);
+        assert!((ob.geo.centroid.x - 1000.0).abs() < 1e-3 && (ob.geo.centroid.y - 2000.0).abs() < 1e-3 && (ob.geo.centroid.z - 300.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn moving_a_brush_keeps_its_texture_in_place() {
+        // u = dot(p, axis) / scale + shift must give the same value before and after the move
+        let t = [4.0f32, 0.0, 0.0, 8.0];
+        let off = v3(100.0, 0.0, 0.0);
+        let moved = shifted(&t, off);
+        let before = 4.0 * 5.0 + 8.0;
+        let after = 4.0 * (5.0 + 100.0) + moved[3] as f64;
+        assert!((before - after).abs() < 1e-4);
     }
 
     fn parse(d: &Decompiled) -> Vmf {

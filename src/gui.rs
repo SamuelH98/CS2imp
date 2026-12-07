@@ -109,7 +109,7 @@ fn status_row(ui: &mut egui::Ui, color: Color32, text: &str) {
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         style(ctx);
-        App { bsp: None, name: String::new(), trim: false, det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
+        App { bsp: None, name: String::new(), trim: true, det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
     }
 
     fn snapshot(&self) -> Snap {
@@ -231,7 +231,7 @@ impl App {
                     ui.label("Addon name");
                     ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.name).hint_text("addon name").desired_width(f32::INFINITY));
                 });
-                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.trim, "Trim geometry that runs outside the playable area"));
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.trim, "Remove faces in the void and behind walls (trim, shrink and cull to the playable area)"));
             });
         }
 
