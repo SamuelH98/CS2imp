@@ -235,6 +235,61 @@ fn has_vmap(dir: &Path, depth: u32) -> bool {
     })
 }
 
+/// Valve's importer looks for `maps/<map>.vmf` in the Source 1 *game* folder it is given with
+/// `-src1gameinfodir` (its IMPORT_GAME search path), not in the working directory. When that folder
+/// is not under a `game/` directory it cannot derive a content folder either ("Failed to map ... to
+/// game-path", IMPORT_CONTENT = ".../absolutely_nothing_is_in_content_fake_dir/"), so a VMF that only
+/// lives in our own content folder is never found. Stage a copy where the importer looks, and put
+/// things back afterwards.
+struct Staged {
+    dest: Option<PathBuf>,
+    backup: Option<PathBuf>,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(d) = &self.dest {
+            let _ = fs::remove_file(d);
+            if let Some(b) = &self.backup {
+                let _ = fs::rename(b, d);
+            }
+        }
+    }
+}
+
+fn stage_vmf(say: &Reporter, s1game: &Path, vmf: &Path) -> Result<Staged, String> {
+    let name = vmf.file_name().ok_or("VMF has no file name")?;
+    let dir = s1game.join("maps");
+    let dest = dir.join(name);
+    let same = match (fs::canonicalize(vmf), fs::canonicalize(&dest)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if same {
+        return Ok(Staged { dest: None, backup: None });
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let mut backup = None;
+    if dest.exists() {
+        let b = dir.join(format!("{}.cs2imp_bak", name.to_string_lossy()));
+        fs::rename(&dest, &b).map_err(|e| format!("cannot move aside {}: {e}", dest.display()))?;
+        backup = Some(b);
+    }
+    fs::copy(vmf, &dest).map_err(|e| format!("cannot stage {} for the importer: {e}", dest.display()))?;
+    say.line(format!("  staged {} for the importer", dest.display()));
+    Ok(Staged { dest: Some(dest), backup })
+}
+
+fn check_importer_found_map(said: &[String]) -> Result<(), String> {
+    if said.iter().any(|l| l.contains("Found no files matching")) {
+        return Err(format!(
+            "Valve's importer could not find the VMF (\"Found no files matching specification\"). It searches the Source 1 game folder given with -src1gameinfodir, so the VMF must be under <that folder>/maps/. {}",
+            last_output(said)
+        ));
+    }
+    Ok(())
+}
+
 pub enum Input {
     Vmf(PathBuf),
     Bsp(PathBuf),
@@ -440,7 +495,9 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.step(5, STEPS, "Done");
         return Ok(());
     }
+    let _staged = stage_vmf(&say, &a.s1game, &vmf_path)?;
     let said = run(&say, &cfg.import, &vars, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
+    check_importer_found_map(&said)?;
     // The importer can exit "successfully" without producing anything; never report that as done.
     let game_addon = a.cs2game.join("game/csgo_addons").join(&a.addon);
     if !has_vmap(&addon_content, 4) && !has_vmap(&game_addon, 4) {
@@ -452,8 +509,11 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     if let Some(name) = &sky_map {
         let mut v2 = vars.clone();
         v2.insert("map", name.clone());
-        v2.insert("vmf", s(&maps_dir.join(format!("{name}.vmf"))));
-        run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
+        let sky_vmf = maps_dir.join(format!("{name}.vmf"));
+        v2.insert("vmf", s(&sky_vmf));
+        let _staged_sky = stage_vmf(&say, &a.s1game, &sky_vmf)?;
+        let said2 = run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
+        check_importer_found_map(&said2)?;
         say.line(sky::MANUAL_STEPS);
     }
 
@@ -515,6 +575,34 @@ mod tests {
         fs::write(dir.join("maps/kz.VMAP"), "x").unwrap();
         assert!(has_vmap(&dir, 4));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staging_puts_the_vmf_where_the_importer_looks_and_cleans_up() {
+        let dir = std::env::temp_dir().join(format!("cs2imp_stage_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (game, content) = (dir.join("csgo"), dir.join("s1content/maps"));
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&content).unwrap();
+        let vmf = content.join("m.vmf");
+        fs::write(&vmf, "new").unwrap();
+        fs::create_dir_all(game.join("maps")).unwrap();
+        fs::write(game.join("maps/m.vmf"), "user's own").unwrap();
+        let say = Reporter::with(|_| {});
+        {
+            let _g = stage_vmf(&say, &game, &vmf).unwrap();
+            assert_eq!(fs::read_to_string(game.join("maps/m.vmf")).unwrap(), "new");
+        }
+        assert_eq!(fs::read_to_string(game.join("maps/m.vmf")).unwrap(), "user's own");
+        assert!(!game.join("maps/m.vmf.cs2imp_bak").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn importer_not_finding_the_map_is_an_error() {
+        let said = vec!["*** Found no files matching specification \"maps/x.vmf\" exists for this mod!".to_string()];
+        assert!(check_importer_found_map(&said).unwrap_err().contains("maps/"));
+        assert!(check_importer_found_map(&[]).is_ok());
     }
 
     #[test]
