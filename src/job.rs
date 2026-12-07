@@ -66,9 +66,22 @@ pub fn find_cs2() -> Option<PathBuf> {
     steam_roots().into_iter().map(|r| r.join("steamapps/common/Counter-Strike Global Offensive")).find(|p| p.join("game/bin").is_dir())
 }
 
+/// Source 1 CS:GO game folder (the one with `gameinfo.txt`). Looks inside the CS2 install first, then
+/// in every Steam library for the separate "csgo legacy" app (`steamapps/common/csgo legacy/csgo`).
 pub fn find_s1(cs2: &Option<PathBuf>) -> Option<PathBuf> {
-    let c = cs2.as_ref()?;
-    [c.join("csgo"), c.join("csgo_legacy")].into_iter().find(|p| p.join("gameinfo.txt").exists())
+    let mut cands: Vec<PathBuf> = vec![];
+    if let Some(c) = cs2 {
+        cands.push(c.join("csgo"));
+        cands.push(c.join("csgo_legacy"));
+    }
+    for r in steam_roots() {
+        let common = r.join("steamapps/common");
+        for app in ["csgo legacy", "csgo_legacy", "Counter-Strike Global Offensive"] {
+            cands.push(common.join(app).join("csgo"));
+            cands.push(common.join(app));
+        }
+    }
+    cands.into_iter().find(|p| p.join("gameinfo.txt").exists())
 }
 
 pub fn importer_exists(cs2: &Path) -> bool {
