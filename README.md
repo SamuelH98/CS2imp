@@ -74,3 +74,8 @@ Verified here, on the real map:
 * `--trim` cuts along the world axes only; a rotated outer shell is not cut.
 * Displacement brushes are never modified. Point `light` entities are not converted.
 * Run `--dry-run --report` first. Every removed brush ID is listed.
+
+## Credits
+
+- [LaplaceTor/cs2-map-importer](https://github.com/LaplaceTor/cs2-map-importer) (GPL-3.0): cs2imp's call to Valve's `source1import.exe` follows its approach: `-src1contentdir` for the VMF location, running from `game/csgo/import_scripts`, and linking the Source 1 game folder as a folder named `csgo`. It is also the reference for importing models, materials and sounds from the Source 1 game files.
+- [Valve's Source 2 import tools](https://developer.valvesoftware.com/wiki/Counter-Strike_2_Workshop_Tools) (`source1import.exe`), used for the actual conversion.

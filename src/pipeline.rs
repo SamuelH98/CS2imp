@@ -25,10 +25,11 @@ decompile = builtin
 decompile_ok = 0
 
 # Valve's Source 1 -> Source 2 map importer (same invocation the cs2-map-importer GUI uses).
-# The map path is relative to the Source 1 content folder, which is the working directory.
+# The map path is relative to the Source 1 content folder (-src1contentdir). Like cs2-map-importer
+# (https://github.com/LaplaceTor/cs2-map-importer) it runs from game/csgo/import_scripts.
 # Add -usebsp here only if you want the importer to read the compiled BSP as well.
-import = "{cs2game}/bin/win64/source1import.exe" -retail -nop4 -nop4sync -src1gameinfodir "{s1game}" -s2addon {addon} -game csgo maps/{map}.vmf
-import_cwd = {s1content}
+import = "{cs2game}/bin/win64/source1import.exe" -retail -nop4 -nop4sync -src1gameinfodir "{s1game}" -src1contentdir "{s1content}" -s2addon {addon} -game csgo maps/{map}.vmf
+import_cwd = {cs2game}/csgo/import_scripts
 import_ok = 0,100
 "#;
 
@@ -158,7 +159,7 @@ fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option
     let mut cmd = Command::new(prog);
     cmd.args(rest).stdin(if yes { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     hide_window(&mut cmd);
-    if let Some(c) = &cwd {
+    if let Some(c) = cwd.as_ref().filter(|c| Path::new(c.as_str()).is_dir()) {
         cmd.current_dir(c);
     }
     let mut child = cmd.spawn().map_err(|e| format!("failed to start '{prog}': {e}"))?;
@@ -288,6 +289,20 @@ fn check_importer_found_map(said: &[String]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Run the importer on `vmf`. The VMF is found through `-src1contentdir`; if the importer still says it
+/// found no such file, stage a copy under `<s1game>/maps/` and try once more.
+fn run_importer(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, s1game: &Path, vmf: &Path) -> Result<(Vec<String>, Staged), String> {
+    let said = run(say, &cfg.import, vars, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
+    if check_importer_found_map(&said).is_ok() {
+        return Ok((said, Staged { dest: None, backup: None }));
+    }
+    say.line("  importer did not find the VMF; staging a copy in the Source 1 game folder and retrying");
+    let staged = stage_vmf(say, s1game, vmf)?;
+    let said = run(say, &cfg.import, vars, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
+    check_importer_found_map(&said)?;
+    Ok((said, staged))
 }
 
 pub enum Input {
@@ -495,9 +510,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.step(5, STEPS, "Done");
         return Ok(());
     }
-    let _staged = stage_vmf(&say, &a.s1game, &vmf_path)?;
-    let said = run(&say, &cfg.import, &vars, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
-    check_importer_found_map(&said)?;
+    let (said, _staged) = run_importer(&say, &cfg, &vars, &a.s1game, &vmf_path)?;
     // The importer can exit "successfully" without producing anything; never report that as done.
     let game_addon = a.cs2game.join("game/csgo_addons").join(&a.addon);
     if !has_vmap(&addon_content, 4) && !has_vmap(&game_addon, 4) {
@@ -511,9 +524,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         v2.insert("map", name.clone());
         let sky_vmf = maps_dir.join(format!("{name}.vmf"));
         v2.insert("vmf", s(&sky_vmf));
-        let _staged_sky = stage_vmf(&say, &a.s1game, &sky_vmf)?;
-        let said2 = run(&say, &cfg.import, &v2, Some(&cfg.import_cwd), &cfg.import_ok, false, true)?;
-        check_importer_found_map(&said2)?;
+        let (_said2, _staged_sky) = run_importer(&say, &cfg, &v2, &a.s1game, &sky_vmf)?;
         say.line(sky::MANUAL_STEPS);
     }
 
