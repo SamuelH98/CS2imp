@@ -14,11 +14,13 @@ mod job;
 mod kv;
 mod lighting;
 mod pipeline;
+mod particles;
 mod probes;
 mod progress;
 mod report;
 mod sky;
 mod skyconv;
+mod sounds;
 mod shrink;
 mod trim;
 mod vmf;
@@ -42,7 +44,7 @@ USAGE:
                 --s1-content <source1 content dir, no spaces> (--vmf <file> | --bsp <file>)
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
-                [--no-sky] [--no-lighting] [--no-probes] [--sun-scale 0.01]
+                [--no-sky] [--no-lighting] [--no-probes] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
   cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
   cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--no-trim]
                                   the same one-step conversion, from the command line
@@ -72,7 +74,7 @@ struct Args {
 
 const VALUED: &[&str] = &[
     "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content",
-    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "sky-vmat", "sun-scale", "name",
+    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "sky-vmat", "sun-scale", "name", "particle-map",
 ];
 
 fn parse_args(raw: &[String]) -> Args {
@@ -318,6 +320,9 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         sky: !a.sw.contains("no-sky"),
         lighting: !a.sw.contains("no-lighting"),
         probes: !a.sw.contains("no-probes"),
+        sounds: !a.sw.contains("no-sounds"),
+        particles: !a.sw.contains("no-particles"),
+        particle_map: a.val.get("particle-map").map(PathBuf::from),
         dry_run: a.sw.contains("dry-run"),
         no_import: a.sw.contains("no-import"),
         sun_scale: a.val.get("sun-scale").and_then(|x| x.parse().ok()).unwrap_or(0.01),

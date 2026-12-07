@@ -409,6 +409,10 @@ pub struct ImportArgs {
     pub sky: bool,
     pub lighting: bool,
     pub probes: bool,
+    pub sounds: bool,
+    pub particles: bool,
+    /// `particle_map.txt` (Source 1 effect name = CS2 .vpcf path). Defaults to `<s1content>/particle_map.txt`.
+    pub particle_map: Option<PathBuf>,
     pub dry_run: bool,
     pub no_import: bool,
     pub sun_scale: f64,
@@ -621,6 +625,26 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
                 say.line(format!("  probes: added {n} env_combined_light_probe_volume entities"));
             }
             Err(e) => say.line(format!("  probes skipped: {e}")),
+        }
+    }
+    if a.sounds {
+        let out = crate::sounds::convert(&mut vmf, &files, &a.map);
+        for l in &out.log {
+            say.line(format!("  {}", l.trim_start()));
+        }
+        if let Err(e) = crate::sounds::write(&out, &files, &addon_content) {
+            say.line(format!("  sound files could not be written: {e}"));
+        }
+    }
+    if a.particles {
+        let mp = a.particle_map.clone().unwrap_or_else(|| a.s1content.join("particle_map.txt"));
+        let map = fs::read_to_string(&mp).map(|t| crate::particles::parse_map(&t)).unwrap_or_default();
+        let out = crate::particles::convert(&mut vmf, &files, &map);
+        for l in &out.log {
+            say.line(format!("  {l}"));
+        }
+        if let Err(e) = crate::particles::write(&out, &files, &addon_content, &a.map) {
+            say.line(format!("  particle report could not be written: {e}"));
         }
     }
     let after = report::stats(&vmf);

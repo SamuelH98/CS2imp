@@ -1,0 +1,224 @@
+///////////////////////////////////////////////////////////
+/////////////// BASE SOUNDEVENT TEMPLATES - editing these isn't recommended unless you want to change the default values. Best used as a copy/paste reference for overwriting specific values in your own soundevents. Any custom soundevent you create can also be used as a base template.
+
+	"amb.base" = 
+	{
+		type = "csgo_mega"
+		mixgroup = "Amb_Common"
+		occlusion_intensity = 0.0
+		distance_effect_mix = 0.0
+		restrict_source_reverb = true
+		use_distance_unfiltered_stereo_mapping_curve = true
+		use_time_volume_mapping_curve = true
+		distance_volume_mapping_curve = 
+		[
+			[
+				0.0, 1.0, -0.00394, -0.00394,
+				2.0, 3.0,
+			],
+			[
+				300.0, 0.0, -0.002991, -0.002991,
+				2.0, 3.0,
+			],
+		]
+		fadetime_volume_mapping_curve = 
+		[
+			[
+				0.0, 1.0, -1.223776, -1.223776,
+				2.0, 3.0,
+			],
+			[
+				0.208571, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+		distance_unfiltered_stereo_mapping_curve = 
+		[
+			[
+				0.0, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+			[
+				300.0, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+		time_volume_mapping_curve = 
+		[
+			[
+				0.0, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+			[
+				0.297143, 1.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+	}
+	"amb.intermittent.randomAroundPlayer.base" = 
+	{
+		base = "amb.base"
+		delay = 5.0
+		volume = 1.0
+		randomize_position_min_radius = 4000.0
+		randomize_position_max_radius = 4000.0
+		randomize_position_hemisphere = true
+		volume_random_min = -0.5
+		pitch_random_min = -0.6
+		enable_retrigger = true
+		retrigger_interval_min = 13.0
+		retrigger_interval_max = 35.0
+		retrigger_radius = 10000.0
+		position_relative_to_player = true
+		reverb_wet = 1.0
+		distance_volume_mapping_curve = 
+		[
+			[
+				0.0, 1.0, 0.0, 0.0,
+				0.0, 0.0,
+			],
+			[
+				300.0, 1.0, 0.0, 0.0,
+				0.0, 0.0,
+			],
+		]
+		fadetime_volume_mapping_curve = 
+		[
+			[
+				0.0, 1.0, -1.223776, -1.223776,
+				2.0, 3.0,
+			],
+			[
+				0.691429, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+		time_volume_mapping_curve = 
+		[
+			[
+				0.0, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+			[
+				1.0, 1.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+	}
+	"amb.intermittent.atXYZ.base" = 
+	{
+		base = "amb.base"
+		position = [ 0, 0, 0 ]
+		volume = 1.0
+		volume_random_min = -0.3
+		volume_random_max = 0.1
+		pitch_random_min = -0.03
+		pitch_random_max = 0.03
+		reverb_wet = 1.0
+		enable_retrigger = true
+		retrigger_interval_min = 1.0
+		retrigger_interval_max = 10.0
+		use_world_position = false
+		position_relative_to_player = false
+		distance_unfiltered_stereo_mapping_curve = 
+		[
+			[
+				0.0, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+			[
+				300.0, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+		distance_volume_mapping_curve = 
+		[
+			[
+				97.14286, 1.0, -0.001763, -0.001763,
+				2.0, 3.0,
+			],
+			[
+				2000.0, 0.0, -0.000526, -0.000526,
+				1.0, 1.0,
+			],
+		]
+	}
+	"amb.looping.stereo.base" = 
+	{
+		base = "amb.base"
+		volume = 1.0
+		pitch = 1.0
+		distance_volume_mapping_curve = 
+		[
+			[
+				0.0, 1.0, 0.0, 0.0,
+				0.0, 0.0,
+			],
+			[
+				300.0, 1.0, 0.0, 0.0,
+				0.0, 0.0,
+			],
+		]
+		fadetime_volume_mapping_curve = 
+		[
+			[
+				0.0, 1.0, -1.223776, -1.223776,
+				2.0, 3.0,
+			],
+			[
+				1.0, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+		time_volume_mapping_curve = 
+		[
+			[
+				0.0, 0.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+			[
+				1.0, 1.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+		distance_unfiltered_stereo_mapping_curve = 
+		[
+			[
+				0.0, 1.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+			[
+				300.0, 1.0, 0.0, 0.0,
+				2.0, 3.0,
+			],
+		]
+	}
+	"amb.looping.atXYZ.base" = 
+	{
+		base = "amb.base"
+		volume = 1.0
+		position = [ 1135.96875, 1391.918457, 64.03125 ]
+		use_world_position = true
+		position_relative_to_player = false
+		reverb_wet = 1.0
+		distance_volume_mapping_curve = 
+		[
+			[
+				0.0, 1.0, -0.001763, -0.001763,
+				2.0, 3.0,
+			],
+			[
+				1500.0, 0.0, -0.000667, -0.000667,
+				1.0, 1.0,
+			],
+		]
+	}
+	"amb.soundscapeParent.base" = 
+	{
+		base = "amb.base"
+		override_dsp_preset = true
+		dsp_preset = "reverb_22_outsideOpen"
+		enable_child_events = false
+		set_child_position = false
+		soundevent_01 = ""
+	}

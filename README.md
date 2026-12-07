@@ -37,6 +37,8 @@ Needs Rust. The window uses `eframe`/`egui` and `rfd`. On Linux install `libgtk-
 | Nodraw / hidden faces | `--cull-faces` | Sets a face to nodraw only when every sample just outside it is inside another opaque brush or in space the air cannot reach (exact test, railing gaps keep their faces), then deletes brushes left with only nodraw that do not border air. |
 | Brush entities in the wrong place | decompiler (always) | A compiled brush entity with an origin brush stores its geometry relative to its `origin`. The decompiler now moves it back (texture shift compensated) and rebuilds the `TOOLS/TOOLSORIGIN` brush, so triggers, doors and rotators land where they were instead of at the world origin. |
 | Slivers, degenerate brushes | `clean` (default) | Thresholds `--min-volume`, `--min-thickness`. |
+| Sounds missing               | `sounds`, on by default (`--no-sounds`) | `ambient_generic` -> `point_soundevent` (`soundName`, `startOnSpawn`; PlaySound/StopSound outputs -> StartSound/StopSound). `env_soundscape` (+ `_proxy`, `_triggerable`) -> `env_soundscape` pointing at a generated soundscape event built from the map's/game's `soundscapes_*.txt` (`playlooping`, `playrandom`, `playsoundscape` inlined; `positionN` targets become world-position events). Waves are copied to `<addon>/sounds/`, events go into `<addon>/soundevents/soundevents_addon.vsndevts` between `// cs2imp begin` / `// cs2imp end`. |
+| Particles missing            | `particles`, on by default (`--no-particles`, `--particle-map`) | `.pcf` -> `.vpcf` cannot be converted. Effects listed in `particle_map.txt` (`s1_name = particles/x.vpcf`, in the Source 1 content folder) get their `effect_name` rewritten; all others are listed in `<addon>/particles_src/<map>.particles.txt` with the `.pcf` that defines them, and that `.pcf` is copied next to it. |
 
 ## Typical use
 
@@ -74,6 +76,8 @@ Verified here, on the real map:
 cs2imp reads the maps' needed Source 1 files itself from CS:GO's `pak01_dir.vpk` (install the separate **csgo legacy** app on Steam) and from loose folders, writes them into the importer's content folder, and hands Valve's importer a small `csgo` folder with no VPKs in it. This avoids `FATAL ERROR: ...pak01.vpk Failed to load file (invalid)!` from the importer. The log lists any material or model it could not find.
 
 ## Limits
+
+- Sound/particle keys are from the VDC docs and your working setup; not yet run inside CS2. Sound-level to distance is a heuristic (70 dB = 1250 units). Soundscape `dsp` presets, `trigger_soundscape` and ambient_generic fades/LFO are not converted.
 
 * The void/trim/cull passes need a sealed map with spawns. They refuse to run on leaks.
 * `--trim` cuts along the world axes only; a rotated outer shell is not cut.
