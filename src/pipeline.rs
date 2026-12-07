@@ -31,6 +31,11 @@ decompile_ok = 0
 import = "{cs2game}/bin/win64/source1import.exe" -retail -nop4 -nop4sync -src1gameinfodir "{s1game}" -src1contentdir "{s1content}" -s2addon {addon} -game csgo maps/{map}.vmf
 import_cwd = {cs2game}/csgo/import_scripts
 import_ok = 0,100
+
+# Materials: Valve's importer converts the map but not its .vmt materials. They are converted from a file
+# list ({filelist}) and then compiled, the way cs2-map-importer does it.
+import_materials = "{cs2game}/bin/win64/source1import.exe" -retail -nop4 -nop4sync -src1gameinfodir "{s1game}" -src1contentdir "{s1content}" -s2addon {addon} -game csgo -usefilelist "{filelist}"
+compile_materials = "{cs2game}/bin/win64/resourcecompiler.exe" -retail -nop4 -game csgo -filelist "{filelist}"
 "#;
 
 pub struct Config {
@@ -39,6 +44,8 @@ pub struct Config {
     pub import: String,
     pub import_cwd: String,
     pub import_ok: Vec<i32>,
+    pub import_materials: String,
+    pub compile_materials: String,
 }
 
 impl Config {
@@ -75,6 +82,8 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, String> {
         import: g("import"),
         import_cwd: g("import_cwd"),
         import_ok: codes("import_ok"),
+        import_materials: g("import_materials"),
+        compile_materials: g("compile_materials"),
     })
 }
 
@@ -305,6 +314,48 @@ fn run_importer(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, s1ga
     Ok((said, staged))
 }
 
+/// `importfilelist` KeyValues for Valve's importer (`-usefilelist`).
+fn import_filelist(vmts: &[String]) -> String {
+    let mut t = String::from("importfilelist\n{\n");
+    for v in vmts {
+        t.push_str(&format!("\t\"file\"\t\"{}\"\n", v.replace('\\', "/")));
+    }
+    t.push_str("}\n");
+    t
+}
+
+/// Convert the map's `.vmt` materials to `.vmat` (and their textures) and compile them.
+/// Returns the materials that did not come out as a `.vmat`.
+fn import_materials(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, addon_content: &Path, work_dir: &Path, vmts: &[String]) -> Result<Vec<String>, String> {
+    let vmat_of = |v: &str| addon_content.join(format!("{}.vmat", v.trim_end_matches(".vmt")));
+    let todo: Vec<String> = vmts.iter().filter(|v| !vmat_of(v).exists()).cloned().collect();
+    if todo.is_empty() {
+        return Ok(vec![]);
+    }
+    let list = work_dir.join("temp_mtl_import.txt");
+    fs::write(&list, import_filelist(&todo)).map_err(|e| format!("cannot write {}: {e}", list.display()))?;
+    let mut v = vars.clone();
+    v.insert("filelist", list.to_string_lossy().to_string());
+    say.line(format!("  converting {} materials", todo.len()));
+    run(say, &cfg.import_materials, &v, None, &cfg.import_ok, false, true)?;
+    let _ = fs::remove_file(&list);
+
+    let made: Vec<&String> = todo.iter().filter(|m| vmat_of(m).exists()).collect();
+    if !made.is_empty() {
+        let clist = work_dir.join("temp_mtl_compile.txt");
+        let text: String = made.iter().map(|m| format!("{}\n", vmat_of(m).to_string_lossy().replace('/', "\\"))).collect();
+        fs::write(&clist, text).map_err(|e| format!("cannot write {}: {e}", clist.display()))?;
+        let mut v = vars.clone();
+        v.insert("filelist", clist.to_string_lossy().to_string());
+        // compiling is best effort: Hammer compiles missing .vmat_c files on demand
+        if let Err(e) = run(say, &cfg.compile_materials, &v, None, &[], false, false) {
+            say.line(format!("  warning: compiling materials: {e}"));
+        }
+        let _ = fs::remove_file(&clist);
+    }
+    Ok(todo.into_iter().filter(|m| !vmat_of(m).exists()).collect())
+}
+
 pub enum Input {
     Vmf(PathBuf),
     Bsp(PathBuf),
@@ -455,6 +506,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.line("  (cleanup skipped)");
     }
 
+    let mut map_vmts: Vec<String> = vec![];
     {
         let (files, notes) = crate::assets::Files::open(a.s1src.as_deref(), bsp_pak.clone());
         for n in notes {
@@ -462,6 +514,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         }
         let want = crate::assets::wanted(&vmf);
         let sum = crate::assets::extract(&files, &want, vmf.skyname().as_deref(), &a.s1content);
+        map_vmts = sum.vmts.clone();
         say.line(format!(
             "  Source 1 files: wrote {} ({} materials, {} models used by the map)",
             sum.written,
@@ -551,6 +604,14 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.line(sky::MANUAL_STEPS);
     }
 
+    if !map_vmts.is_empty() {
+        match import_materials(&say, &cfg, &vars, &addon_content, &work_dir, &map_vmts) {
+            Ok(failed) if failed.is_empty() => say.line(format!("  materials: all {} converted", map_vmts.len())),
+            Ok(failed) => say.line(format!("  materials: {} did not convert (they stay missing in Hammer): {}", failed.len(), failed.iter().take(10).cloned().collect::<Vec<_>>().join(", "))),
+            Err(e) => say.line(format!("  materials: conversion failed: {e}")),
+        }
+    }
+
     say.step(5, STEPS, "Done");
     say.line(format!("  raw VMF kept at {}", raw_path.display()));
     say.line("  In Hammer: open the imported map, run Build > Lighting (bake), and check env_sky / light_environment.");
@@ -637,6 +698,12 @@ mod tests {
         let said = vec!["*** Found no files matching specification \"maps/x.vmf\" exists for this mod!".to_string()];
         assert!(check_importer_found_map(&said).unwrap_err().contains("maps/"));
         assert!(check_importer_found_map(&[]).is_ok());
+    }
+
+    #[test]
+    fn material_filelist_uses_forward_slashes() {
+        let t = import_filelist(&["materials\\a\\b.vmt".to_string(), "materials/c.vmt".to_string()]);
+        assert_eq!(t, "importfilelist\n{\n\t\"file\"\t\"materials/a/b.vmt\"\n\t\"file\"\t\"materials/c.vmt\"\n}\n");
     }
 
     #[test]

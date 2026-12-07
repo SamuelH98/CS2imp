@@ -201,6 +201,8 @@ pub fn wanted(vmf: &Vmf) -> Wanted {
 #[derive(Default, Debug)]
 pub struct Summary {
     pub written: usize,
+    /// Every material (`materials/<name>.vmt`) that was found, for converting to `.vmat` afterwards.
+    pub vmts: Vec<String>,
     pub missing_materials: Vec<String>,
     pub missing_models: Vec<String>,
 }
@@ -268,6 +270,9 @@ pub fn extract(files: &Files, want: &Wanted, skyname: Option<&str>, out: &Path) 
             continue;
         }
         if put(&vmt, &mut sum) {
+            if !m.starts_with("skybox/") {
+                sum.vmts.push(vmt.clone());
+            }
             if let Some(b) = files.read(&vmt) {
                 let (tex, inc) = vmt_refs(&String::from_utf8_lossy(&b));
                 for t in tex {
@@ -287,6 +292,7 @@ pub fn extract(files: &Files, want: &Wanted, skyname: Option<&str>, out: &Path) 
         // sky faces and any material whose texture shares its name
         put(&format!("materials/{m}.vtf"), &mut sum);
     }
+    sum.vmts.sort();
     sum.missing_materials.sort();
     sum.missing_models.sort();
     sum
