@@ -48,7 +48,7 @@ struct App {
     bsp: Option<PathBuf>,
     name: String,
     trim: bool,
-    tidy_prefabs: bool,
+    tidy: crate::prefabs::Tidy,
     det: Detected,
     notice: Option<String>,
     shared: Arc<Mutex<Shared>>,
@@ -110,7 +110,7 @@ fn status_row(ui: &mut egui::Ui, color: Color32, text: &str) {
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         style(ctx);
-        App { bsp: None, name: String::new(), trim: true, tidy_prefabs: true, det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
+        App { bsp: None, name: String::new(), trim: true, tidy: crate::prefabs::Tidy::standard(), det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
     }
 
     fn snapshot(&self) -> Snap {
@@ -143,7 +143,7 @@ impl App {
     fn start(&mut self, ctx: &egui::Context) {
         let Some(bsp) = self.bsp.clone() else { return };
         *lock(&self.shared) = Shared { running: true, step: 0, of: 5, label: "Starting".into(), ..Default::default() };
-        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), trim: self.trim, tidy_prefabs: self.tidy_prefabs };
+        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), trim: self.trim, tidy: self.tidy };
 
         let (sh, c) = (self.shared.clone(), ctx.clone());
         let say = Reporter::with(move |e| {
@@ -233,7 +233,12 @@ impl App {
                     ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.name).hint_text("addon name").desired_width(f32::INFINITY));
                 });
                 ui.add_enabled(!busy, egui::Checkbox::new(&mut self.trim, "Remove faces in the void and behind walls (trim, shrink and cull to the playable area)"));
-                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.tidy_prefabs, "Tidy prefabs (put sounds, omni lights, sky/fog and probes into the right prefab)"));
+                ui.label(RichText::new("Tidy prefabs: move these into their own prefab").strong());
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.tidy.sounds, "Sounds (point_soundevent, soundscapes) -> audio"));
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.tidy.lights, "Omni lights -> lighting"));
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.tidy.environment, "Sky and fog -> environment"));
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.tidy.probes, "Light probes -> cubemaps"));
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.tidy.dust, "Dust clouds (func_dustcloud) -> environment"));
             });
         }
 

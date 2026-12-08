@@ -413,10 +413,8 @@ pub struct ImportArgs {
     pub particles: bool,
     /// `particle_map.txt` (Source 1 effect name = CS2 .vpcf path). Defaults to `<s1content>/particle_map.txt`.
     pub particle_map: Option<PathBuf>,
-    /// After the importer ran, move CS2 sound entities (`point_soundevent`, ...) into the audio prefab. Off by default.
-    pub move_sound: bool,
-    /// Also move the `[extended]` classes of the prefab routes into their prefabs. Off by default.
-    pub organize_prefabs: bool,
+    /// After the importer ran, which kinds of entity to sort into their prefab (nothing by default).
+    pub tidy: crate::prefabs::Tidy,
     /// Replacement for the built-in `prefab_routes.txt`.
     pub prefab_routes: Option<PathBuf>,
     pub dry_run: bool,
@@ -430,17 +428,17 @@ const STEPS: u8 = 5;
 /// Opt-in post-import step. Never fails the conversion: on any problem the prefab files are left (or put back)
 /// exactly as the importer wrote them.
 fn organize_prefabs(say: &Reporter, a: &ImportArgs, addon_content: &Path) {
-    organize_prefabs_with(say, a.organize_prefabs, a.prefab_routes.as_deref(), &a.map, a.dry_run, addon_content);
+    organize_prefabs_with(say, a.tidy, a.prefab_routes.as_deref(), &a.map, a.dry_run, addon_content);
 }
 
-fn organize_prefabs_with(say: &Reporter, extended: bool, routes_file: Option<&Path>, map: &str, dry_run: bool, addon_content: &Path) {
+fn organize_prefabs_with(say: &Reporter, tidy: crate::prefabs::Tidy, routes_file: Option<&Path>, map: &str, dry_run: bool, addon_content: &Path) {
     say.line("  prefabs: moving entities between the importer's prefab files (EXPERIMENTAL: not yet opened in Hammer)");
     let text = match routes_file {
         Some(p) => fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display())),
         None => Ok(crate::prefabs::DEFAULT_ROUTES.to_string()),
     };
     let routes = match text.and_then(|t| crate::prefabs::Routes::parse(&t)) {
-        Ok(r) => r.only(true, extended),
+        Ok(r) => r.only_groups(&tidy.groups()),
         Err(e) => {
             say.line(format!("  prefabs skipped: {e}"));
             return;
@@ -725,7 +723,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.line(sky::MANUAL_STEPS);
     }
 
-    if a.move_sound || a.organize_prefabs {
+    if a.tidy.any() {
         organize_prefabs(&say, &a, &addon_content);
     }
 
@@ -768,7 +766,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let (say, lines) = capture();
         // no prefab folder at all: skipped, nothing created
-        organize_prefabs_with(&say, false, None, "kz_redemption_csgo", false, &root);
+        organize_prefabs_with(&say, crate::prefabs::Tidy::sounds_only(), None, "kz_redemption_csgo", false, &root);
         assert!(lines.lock().unwrap().iter().any(|l| l.contains("prefabs skipped")), "{:?}", lines.lock().unwrap());
         assert!(!root.exists());
         // with the importer's files present
@@ -777,7 +775,7 @@ mod tests {
         let ga = include_bytes!("../tests/data/kz_redemption_csgo_gameplay.vmap");
         fs::write(dir.join("kz_redemption_csgo_gameplay.vmap"), ga).unwrap();
         fs::write(dir.join("kz_redemption_csgo_audio_prefab.vmap"), include_bytes!("../tests/data/kz_redemption_csgo_audio_prefab.vmap")).unwrap();
-        organize_prefabs_with(&say, false, None, "kz_redemption_csgo", false, &root);
+        organize_prefabs_with(&say, crate::prefabs::Tidy::sounds_only(), None, "kz_redemption_csgo", false, &root);
         assert!(lines.lock().unwrap().iter().any(|l| l.contains("1 entities moved")), "{:?}", lines.lock().unwrap());
         assert!(fs::read(dir.join("kz_redemption_csgo_gameplay.vmap")).unwrap() != ga.to_vec());
         assert!(dir.join("kz_redemption_csgo_gameplay.vmap.cs2imp_bak").is_file());
@@ -785,7 +783,7 @@ mod tests {
         let (say2, lines2) = capture();
         let bad = root.join("bad_routes.txt");
         fs::write(&bad, "x = nowhere").unwrap();
-        organize_prefabs_with(&say2, false, Some(&bad), "kz_redemption_csgo", false, &root);
+        organize_prefabs_with(&say2, crate::prefabs::Tidy::sounds_only(), Some(&bad), "kz_redemption_csgo", false, &root);
         assert!(lines2.lock().unwrap().iter().any(|l| l.contains("prefabs skipped")), "{:?}", lines2.lock().unwrap());
         let _ = fs::remove_dir_all(&root);
     }

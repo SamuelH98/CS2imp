@@ -1,11 +1,15 @@
 # cs2imp prefab routing: which prefab a CS2 entity class belongs in, as `classname = prefab`.
 # `prefab` is one of: gameplay environment lighting cubemaps audio nav  (the importer writes
-# <map>_<prefab>[_prefab].vmap under maps/prefabs/<map>/).
+# <map>_<prefab>[_prefab].vmap under maps/prefabs/<map>/). A trailing `*` matches every class that starts with the text before it.
 #
-# [sound] is what --move-sound-to-audio-prefab applies. Layout verified on kz_redemption_csgo: the importer
-#   left point_soundevent in _gameplay and put env_soundscape in _audio.
-# [extended] is applied with the window's "Tidy prefabs" checkbox / --organize-prefabs. Those lines are cs2imp's PROPOSAL; they are NOT taken
-#   from Valve's importer and nothing here has been opened in Hammer. Edit freely, or pass --prefab-routes FILE.
+# Each section is one checkbox of the window's "Tidy prefabs" list (or a command-line switch), so a group is only applied when it is ticked:
+#   [sound]       Sounds                  --move-sound-to-audio-prefab
+#   [lights]      Omni lights             --tidy-prefabs / --organize-prefabs
+#   [environment] Sky and fog             --tidy-prefabs / --organize-prefabs
+#   [probes]      Light probes            --tidy-prefabs / --organize-prefabs
+#   [dust]        func_dustcloud          --tidy-dust
+# [sound] is verified on kz_redemption_csgo (and works in Hammer): the importer left point_soundevent in _gameplay and put
+#   env_soundscape in _audio. The other sections are cs2imp's PROPOSAL, not taken from Valve's importer. Edit freely, or pass --prefab-routes FILE.
 
 [sound]
 point_soundevent = audio
@@ -13,13 +17,19 @@ env_soundscape = audio
 env_soundscape_proxy = audio
 env_soundscape_triggerable = audio
 
-[extended]
-# Omni lights (the importer leaves them in _gameplay). `*` matches any class that starts with the text before it,
-# so light_omni2 and the older light_omni both land in the lighting prefab.
+[lights]
+# The importer leaves omni lights in _gameplay. light_omni2 and the older light_omni both match.
 light_omni* = lighting
+
+[environment]
 # CS2-only classes cs2imp itself adds; the importer does not know them.
 env_sky = environment
 env_gradient_fog = environment
+
+[probes]
 env_combined_light_probe_volume = cubemaps
-# (func_dustcloud is deliberately NOT routed: the importer left 22 in _gameplay but does not list the class in
-#  map_subasset_reference_*, which suggests CS2 has no such class. Moving it would only relocate dead entities.)
+
+[dust]
+# Off by default: the importer left func_dustcloud in _gameplay but does not list the class in map_subasset_reference_*,
+# which suggests CS2 has no such class, so moving it only relocates entities that do nothing.
+func_dustcloud = environment

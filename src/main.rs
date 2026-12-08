@@ -49,11 +49,11 @@ USAGE:
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
                 [--no-sky] [--no-lighting] [--no-probes] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
-                [--tidy-prefabs | --move-sound-to-audio-prefab | --organize-prefabs] [--prefab-routes routes.txt]
+                [--tidy-prefabs | --move-sound-to-audio-prefab | --organize-prefabs] [--tidy-dust] [--prefab-routes routes.txt]
   cs2imp prefabs <maps/prefabs/<map> dir> --map <map> [--extended] [--prefab-routes routes.txt] [--dry-run] [--restore]
                                   move entities between the importer's per-map prefab .vmap files (backs up first; EXPERIMENTAL)
   cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
-  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--no-trim] [--no-tidy-prefabs]
+  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--no-trim] [--no-tidy-prefabs] [--tidy-dust]
                                   the same one-step conversion, from the command line (prefabs are tidied unless --no-tidy-prefabs)
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
@@ -330,14 +330,30 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         sounds: !a.sw.contains("no-sounds"),
         particles: !a.sw.contains("no-particles"),
         particle_map: a.val.get("particle-map").map(PathBuf::from),
-        move_sound: a.sw.contains("move-sound-to-audio-prefab") || a.sw.contains("tidy-prefabs"),
-        organize_prefabs: a.sw.contains("organize-prefabs") || a.sw.contains("tidy-prefabs"),
+        tidy: tidy_from_switches(a, false),
         prefab_routes: a.val.get("prefab-routes").map(PathBuf::from),
         dry_run: a.sw.contains("dry-run"),
         no_import: a.sw.contains("no-import"),
         sun_scale: a.val.get("sun-scale").and_then(|x| x.parse().ok()).unwrap_or(0.01),
         say: progress::Reporter::console(),
     })
+}
+
+/// Which entity kinds to sort into prefabs. `--tidy-prefabs` / `--organize-prefabs` = sounds, omni lights, sky/fog and
+/// probes; `--move-sound-to-audio-prefab` = sounds only; `--tidy-dust` adds func_dustcloud. `convert` tidies by default
+/// (`--no-tidy-prefabs` turns it off); `import` only when asked.
+fn tidy_from_switches(a: &Args, by_default: bool) -> prefabs::Tidy {
+    let mut t = prefabs::Tidy::default();
+    if a.sw.contains("tidy-prefabs") || a.sw.contains("organize-prefabs") || (by_default && !a.sw.contains("no-tidy-prefabs")) {
+        t = prefabs::Tidy::standard();
+    }
+    if a.sw.contains("move-sound-to-audio-prefab") {
+        t.sounds = true;
+    }
+    if a.sw.contains("tidy-dust") {
+        t.dust = true;
+    }
+    t
 }
 
 fn cmd_prefabs(a: &Args) -> Result<(), String> {
@@ -371,7 +387,7 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             cs2: a.val.get("cs2").map(PathBuf::from),
             s1: a.val.get("s1").map(PathBuf::from),
             trim: !a.sw.contains("no-trim"),
-            tidy_prefabs: !a.sw.contains("no-tidy-prefabs"),
+            tidy: tidy_from_switches(a, true),
             bsp,
         },
         progress::Reporter::console(),

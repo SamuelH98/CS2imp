@@ -26,8 +26,57 @@ pub const BACKUP_EXT: &str = "cs2imp_bak";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Group {
+    /// `[sound]`: point_soundevent / env_soundscape -> audio.
     Sound,
+    /// `[lights]`: omni lights -> lighting.
+    Lights,
+    /// `[environment]`: env_sky / env_gradient_fog -> environment.
+    Environment,
+    /// `[probes]`: light probe volumes -> cubemaps.
+    Probes,
+    /// `[dust]`: func_dustcloud -> environment (off unless asked for).
+    Dust,
+    /// `[extended]`: anything else in a user's own routes file; applied with the other "tidy" groups.
     Extended,
+}
+
+/// Which kinds of entity to sort into their prefab. Each field is one checkbox in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tidy {
+    pub sounds: bool,
+    pub lights: bool,
+    pub environment: bool,
+    pub probes: bool,
+    pub dust: bool,
+}
+
+impl Tidy {
+    /// What the window starts with: everything except dust clouds.
+    pub fn standard() -> Tidy {
+        Tidy { sounds: true, lights: true, environment: true, probes: true, dust: false }
+    }
+
+    pub fn sounds_only() -> Tidy {
+        Tidy { sounds: true, ..Tidy::default() }
+    }
+
+    pub fn any(&self) -> bool {
+        self.sounds || self.lights || self.environment || self.probes || self.dust
+    }
+
+    pub fn groups(&self) -> Vec<Group> {
+        let mut g = vec![];
+        for (on, grp) in [(self.sounds, Group::Sound), (self.lights, Group::Lights), (self.environment, Group::Environment), (self.probes, Group::Probes), (self.dust, Group::Dust)] {
+            if on {
+                g.push(grp);
+            }
+        }
+        // a user's own `[extended]` lines go along with any of the non-sound groups
+        if self.lights || self.environment || self.probes {
+            g.push(Group::Extended);
+        }
+        g
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -49,6 +98,10 @@ impl Routes {
             }
             match line {
                 "[sound]" => group = Group::Sound,
+                "[lights]" => group = Group::Lights,
+                "[environment]" => group = Group::Environment,
+                "[probes]" => group = Group::Probes,
+                "[dust]" => group = Group::Dust,
                 "[extended]" => group = Group::Extended,
                 _ => {
                     let (k, v) = line.split_once('=').ok_or_else(|| format!("prefab routes line {}: expected `classname = prefab`", n + 1))?;
@@ -70,7 +123,19 @@ impl Routes {
 
     /// Keep only the groups asked for.
     pub fn only(&self, sound: bool, extended: bool) -> Routes {
-        let keep = |g: Group| (g == Group::Sound && sound) || (g == Group::Extended && extended);
+        let mut g = vec![];
+        if sound {
+            g.push(Group::Sound);
+        }
+        if extended {
+            g.extend([Group::Lights, Group::Environment, Group::Probes, Group::Extended]);
+        }
+        self.only_groups(&g)
+    }
+
+    /// Keep only the listed groups.
+    pub fn only_groups(&self, groups: &[Group]) -> Routes {
+        let keep = |g: Group| groups.contains(&g);
         Routes {
             map: self.map.iter().filter(|(_, (_, g))| keep(*g)).map(|(k, v)| (k.clone(), v.clone())).collect(),
             prefixes: self.prefixes.iter().filter(|(_, _, g)| keep(*g)).cloned().collect(),
@@ -1135,5 +1200,25 @@ mod tests {
         let d = Routes::parse(DEFAULT_ROUTES).unwrap().only(true, true);
         assert_eq!(d.target("light_omni2"), Some("lighting"));
         assert_eq!(d.target("point_soundevent"), Some("audio"));
+    }
+
+    #[test]
+    fn each_tidy_checkbox_switches_on_only_its_own_routes() {
+        let all = Routes::parse(DEFAULT_ROUTES).unwrap();
+        let r = all.only_groups(&Tidy::standard().groups());
+        assert_eq!(r.target("point_soundevent"), Some("audio"));
+        assert_eq!(r.target("light_omni2"), Some("lighting"));
+        assert_eq!(r.target("env_sky"), Some("environment"));
+        assert_eq!(r.target("env_combined_light_probe_volume"), Some("cubemaps"));
+        assert_eq!(r.target("func_dustcloud"), None, "dust clouds are opt-in");
+        let only_lights = all.only_groups(&Tidy { lights: true, ..Tidy::default() }.groups());
+        assert_eq!(only_lights.target("light_omni2"), Some("lighting"));
+        assert_eq!(only_lights.target("point_soundevent"), None);
+        assert_eq!(only_lights.target("env_sky"), None);
+        let dust = all.only_groups(&Tidy { dust: true, ..Tidy::default() }.groups());
+        assert_eq!(dust.target("func_dustcloud"), Some("environment"));
+        assert_eq!(dust.target("light_omni2"), None);
+        assert!(!Tidy::default().any());
+        assert!(all.only_groups(&Tidy::default().groups()).is_empty());
     }
 }

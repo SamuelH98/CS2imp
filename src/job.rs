@@ -123,9 +123,9 @@ pub struct Request {
     pub cs2: Option<PathBuf>,
     pub s1: Option<PathBuf>,
     pub trim: bool,
-    /// After the importer ran, sort entities into the prefab files they belong in (sounds -> audio, omni lights ->
-    /// lighting, sky/fog -> environment, probes -> cubemaps). The window's "Tidy prefabs" checkbox.
-    pub tidy_prefabs: bool,
+    /// After the importer ran, which kinds of entity to sort into the prefab files they belong in (the window's
+    /// "Tidy prefabs" checkboxes: sounds -> audio, omni lights -> lighting, sky/fog -> environment, ...).
+    pub tidy: crate::prefabs::Tidy,
 }
 
 #[derive(Clone, Debug)]
@@ -195,8 +195,7 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
         sounds: true,
         particles: true,
         particle_map: None,
-        move_sound: req.tidy_prefabs,
-        organize_prefabs: req.tidy_prefabs,
+        tidy: req.tidy,
         prefab_routes: None,
         dry_run: false,
         no_import: !can_import,
@@ -279,7 +278,7 @@ mod tests {
             }
         });
         let out = convert(
-            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, trim: false, tidy_prefabs: false },
+            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, trim: false, tidy: Default::default() },
             say,
         )
         .expect("conversion should succeed without CS2 installed");
@@ -299,7 +298,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("x.bsp");
         fs::write(&f, b"this is not a bsp at all").unwrap();
-        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, trim: false, tidy_prefabs: false }, Reporter::with(|_| {})).err().unwrap();
+        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, trim: false, tidy: Default::default() }, Reporter::with(|_| {})).err().unwrap();
         assert!(e.contains("VBSP"), "{e}");
         let _ = fs::remove_dir_all(&dir);
     }
