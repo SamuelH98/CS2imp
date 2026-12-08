@@ -58,7 +58,8 @@ USAGE:
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
              [--width 4096] [--yaw 0] [--hdr] [--no-cross]
-  cs2imp probes <in.vmf> [-o out.vmf] [--probe-size 1024] [--max-probes 64] [--voxel 16] [--dry-run]
+  cs2imp probes <in.vmf> [-o out.vmf] [--rooms 8-12 | --rooms 10] [--max-room-size 4096] [--margin 64]
+                [--merge-threshold 0.3] [--voxel 16] [--dry-run]    one light probe + cubemap volume per detected room
   cs2imp lighting <in.vmf> [-o out.vmf] [--sky-vmat materials/skybox/x.vmat] [--sun-scale 0.01] [--no-fog] [--dry-run]
   cs2imp inspect <in.vmf>
   cs2imp init-config [tools.cfg]
@@ -81,7 +82,7 @@ struct Args {
 
 const VALUED: &[&str] = &[
     "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content",
-    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
+    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "rooms", "max-room-size", "margin", "merge-threshold", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
 ];
 
 fn parse_args(raw: &[String]) -> Args {
@@ -157,7 +158,7 @@ fn cmd_clean(a: &Args) -> Result<(), String> {
             println!("    brush {id}: {pieces} piece(s), {cuts} cut(s)");
         }
         let r = clean::cull_faces(&mut v, opts.voxel.min(4.0))?;
-        println!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed", r.faces, r.removed);
+        println!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed (voxel {})", r.faces, r.removed, r.voxel);
     }
     let after = report::stats(&v);
     report::print_report(&rep);
@@ -214,11 +215,35 @@ fn cmd_probes(a: &Args) -> Result<(), String> {
     let input = a.pos.get(1).ok_or("missing input VMF")?;
     let mut v = load(input)?;
     let mut o = probes::ProbeOpts::default();
-    if let Some(x) = a.val.get("probe-size") {
-        o.tile = x.parse().map_err(|_| "--probe-size must be a number")?;
+    // --probe-size / --max-probes are the old names of --max-room-size / the room cap
+    if let Some(x) = a.val.get("max-room-size").or(a.val.get("probe-size")) {
+        o.max_room_size = x.parse().map_err(|_| "--max-room-size must be a number (0 = no limit)")?;
     }
     if let Some(x) = a.val.get("max-probes") {
-        o.max_probes = x.parse().map_err(|_| "--max-probes must be an integer")?;
+        o.max_rooms = x.parse().map_err(|_| "--max-probes must be an integer")?;
+    }
+    if let Some(x) = a.val.get("margin") {
+        o.margin = x.parse().map_err(|_| "--margin must be a number")?;
+    }
+    if let Some(x) = a.val.get("merge-threshold") {
+        o.merge_threshold = x.parse().map_err(|_| "--merge-threshold must be a number between 0 and 1")?;
+    }
+    if let Some(x) = a.val.get("rooms") {
+        // "10" = exactly 10 rooms; "8-12" = anything from 8 to 12
+        let bad = || "--rooms must be N or MIN-MAX, e.g. 10 or 8-12";
+        match x.split_once('-') {
+            Some((lo, hi)) => {
+                o.min_rooms = lo.trim().parse().map_err(|_| bad())?;
+                o.max_rooms = hi.trim().parse().map_err(|_| bad())?;
+            }
+            None => {
+                o.min_rooms = x.trim().parse().map_err(|_| bad())?;
+                o.max_rooms = o.min_rooms;
+            }
+        }
+        if o.min_rooms == 0 || o.min_rooms > o.max_rooms {
+            return Err(bad().into());
+        }
     }
     if let Some(x) = a.val.get("voxel") {
         o.voxel = x.parse().map_err(|_| "--voxel must be a number")?;

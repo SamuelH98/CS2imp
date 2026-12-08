@@ -268,6 +268,37 @@ pub(crate) fn build_fill(brushes: &[Brush], alive: &[bool], seeds: &[V3], s: f64
     build_fill_ex(brushes, alive, seeds, &[], s, false)
 }
 
+/// Smallest cube (side, units) a sealed pocket must be able to hold before it is trusted as playable.
+/// Lamp housings, wall cavities and slivers between walls are all smaller than this; real rooms, closets
+/// with a door and crawl tunnels that connect to the map are not affected (they are reached by the primary
+/// fill from the spawns, which never goes through this test).
+pub const POCKET_MIN_SIDE: f64 = 96.0;
+
+/// Does a cube of `k` x `k` x `k` cells fit entirely inside `cells`? Separable erosion: a cell survives an
+/// axis pass when the `k - 1` cells after it on that axis are all still in the set.
+fn pocket_fits_cube(cells: &[C3], k: i32) -> bool {
+    if k <= 1 {
+        return !cells.is_empty();
+    }
+    if (cells.len() as u64) < (k as u64).pow(3) {
+        return false;
+    }
+    let mut cur: Vec<C3> = cells.to_vec();
+    for axis in 0..3 {
+        let set: HashSet<C3> = cur.iter().copied().collect();
+        let step = |c: C3, i: i32| match axis {
+            0 => (c.0 + i, c.1, c.2),
+            1 => (c.0, c.1 + i, c.2),
+            _ => (c.0, c.1, c.2 + i),
+        };
+        cur.retain(|c| (1..k).all(|i| set.contains(&step(*c, i))));
+        if cur.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Pocket flood for one extra seed. `Ok` = a sealed pocket (all its cells), `Err` = it escaped the map
 /// (the cells visited so far, so other seeds inside the same void are skipped).
 fn flood_pocket(grid: &Grid, solid: &Cells, seed: C3) -> Result<Vec<C3>, Vec<C3>> {
@@ -371,7 +402,11 @@ pub(crate) fn build_fill_ex(
     let mut frontier: Vec<C3> = Vec::new();
     while let Some(c) = stack.pop() {
         if !grid.interior(c) {
-            return Err("the space is not sealed (the flood fill escaped the map). Fix the leak or add skybox brushes and re-run.".into());
+            let p = grid.center(c);
+            return Err(format!(
+                "the space is not sealed (the flood fill escaped the map near {:.0} {:.0} {:.0}). Fix the leak or add skybox brushes and re-run.",
+                p.x, p.y, p.z
+            ));
         }
         if air.count > AIR_CAP {
             return Err("flood fill exceeded the size cap (probably a leak).".into());
@@ -403,6 +438,14 @@ pub(crate) fn build_fill_ex(
             continue;
         }
         match flood_pocket(&grid, &solid, n) {
+            Ok(cells) if !pocket_fits_cube(&cells, (POCKET_MIN_SIDE / s).ceil() as i32) => {
+                // a hollow too small for a player (lamp housing, wall cavity, sliver): not playable air,
+                // so the culler treats it like any other sealed void
+                rejected_n += 1;
+                for c in cells {
+                    rejected.set(c);
+                }
+            }
             Ok(cells) => {
                 accepted += 1;
                 for c in cells {
@@ -427,13 +470,34 @@ pub(crate) fn build_fill_ex(
 
 /// Fill for a whole VMF: spawns/teleports/sky cameras as primary seeds, entities as extra seeds, glass held
 /// open. If the map does not seal with glass open (a window to the void), retry with glass closed.
+///
+/// A crack a few units wide can be sealed at one voxel size or grid alignment and open at another (trim and
+/// shrink move the grid origin), so when the fill leaks it is retried at coarser voxels (1.5x, 2x, 3x, up to
+/// 32u). A real leak stays a leak at every size and still reports the first error.
 pub(crate) fn fill_vmf(vmf: &Vmf, brushes: &[Brush], alive: &[bool], s: f64) -> Result<Fill, String> {
     let seeds = fill_seeds(vmf);
     let extra = vmf.extra_seeds();
-    match build_fill_ex(brushes, alive, &seeds, &extra, s, true) {
+    let try_at = |s: f64| match build_fill_ex(brushes, alive, &seeds, &extra, s, true) {
         Ok(f) => Ok(f),
         Err(_) => build_fill_ex(brushes, alive, &seeds, &extra, s, false),
+    };
+    let first = match try_at(s) {
+        Ok(f) => return Ok(f),
+        Err(e) => e,
+    };
+    if !(first.contains("not sealed") || first.contains("size cap")) {
+        return Err(first);
     }
+    for k in [1.5, 2.0, 3.0] {
+        let c = s * k;
+        if c > 32.0 {
+            break;
+        }
+        if let Ok(f) = try_at(c) {
+            return Ok(f);
+        }
+    }
+    Err(first)
 }
 
 fn void_pass(vmf: &Vmf, brushes: &[Brush], alive: &mut [bool], opts: &Options, rep: &mut Report) {
@@ -880,6 +944,8 @@ pub struct CullResult {
     pub faces: usize,
     /// Brushes that ended up all-nodraw with no contact with playable air, and were deleted.
     pub removed: usize,
+    /// Voxel size the fill finally used (coarser than requested when the map only seals at a coarser size).
+    pub voxel: f64,
 }
 
 /// Retexture every world side that provably nothing can see to nodraw, then delete brushes that are left
@@ -914,7 +980,7 @@ pub fn cull_faces(vmf: &mut Vmf, voxel: f64) -> Result<CullResult, String> {
             doomed.insert(b.id.clone());
         }
     }
-    let mut res = CullResult::default();
+    let mut res = CullResult { voxel: fill.grid.s, ..CullResult::default() };
     for (id, si) in &culled {
         if !doomed.contains(id) {
             vmf.set_side_material(id, *si, "TOOLS/TOOLSNODRAW");
@@ -1070,5 +1136,55 @@ mod tests_robust {
         }
         // the floor's underside and the walls' outer faces are buried / unreachable -> hidden
         assert!(res.faces >= 3, "{res:?}");
+    }
+
+    /// Six brushes forming a hollow box with a `side`-wide cubic cavity, centred at `c`.
+    fn hollow(id: u32, c: [f64; 3], side: f64) -> String {
+        let (h, t) = (side / 2.0, 16.0);
+        let (lo, hi) = ([c[0] - h, c[1] - h, c[2] - h], [c[0] + h, c[1] + h, c[2] + h]);
+        solid(id, [lo[0] - t, lo[1] - t, lo[2] - t], [hi[0] + t, hi[1] + t, lo[2]], "dev/lamp")
+            + &solid(id + 1, [lo[0] - t, lo[1] - t, hi[2]], [hi[0] + t, hi[1] + t, hi[2] + t], "dev/lamp")
+            + &solid(id + 2, [lo[0] - t, lo[1] - t, lo[2]], [lo[0], hi[1] + t, hi[2]], "dev/lamp")
+            + &solid(id + 3, [hi[0], lo[1] - t, lo[2]], [hi[0] + t, hi[1] + t, hi[2]], "dev/lamp")
+            + &solid(id + 4, [lo[0], lo[1] - t, lo[2]], [hi[0], lo[1], hi[2]], "dev/lamp")
+            + &solid(id + 5, [lo[0], hi[1], lo[2]], [hi[0], hi[1] + t, hi[2]], "dev/lamp")
+    }
+
+    fn pockets(v: &Vmf) -> (usize, usize) {
+        let brushes = v.brushes();
+        let alive = vec![true; brushes.len()];
+        let f = fill_vmf(v, &brushes, &alive, 8.0).unwrap();
+        (f.extra_accepted, f.extra_rejected)
+    }
+
+    #[test]
+    fn sealed_hollow_too_small_for_a_player_is_not_playable_even_with_a_light_in_it() {
+        // a lamp housing: 64u cavity hanging in the room with a light inside
+        let lit = "entity\n{\n\"id\" \"9\"\n\"classname\" \"light\"\n\"origin\" \"232 232 232\"\n}\n";
+        let (acc, rej) = pockets(&room(&hollow(200, [232., 232., 232.], 64.0), lit));
+        assert_eq!((acc, rej), (0, 1), "lamp housing must be rejected");
+    }
+
+    #[test]
+    fn sealed_hollow_big_enough_for_a_player_is_still_trusted() {
+        let lit = "entity\n{\n\"id\" \"9\"\n\"classname\" \"light\"\n\"origin\" \"232 232 232\"\n}\n";
+        let (acc, rej) = pockets(&room(&hollow(200, [232., 232., 232.], 160.0), lit));
+        assert_eq!((acc, rej), (1, 0), "a 160u sealed room with a light stays playable");
+    }
+
+    #[test]
+    fn a_crack_that_only_leaks_at_a_fine_voxel_size_still_culls_at_a_coarser_one() {
+        // east wall split by a 6u crack: open at voxel 4 (the crack is wider than a cell), closed at 8
+        let east = solid(13, [512., -32., 0.], [544., 250., 512.], "dev/w") + &solid(16, [512., 256., 0.], [544., 544., 512.], "dev/w");
+        let mut v = room_with(&east, "", "");
+        let res = cull_faces(&mut v, 4.0).expect("face cull must not give up on a hairline crack");
+        assert!(res.voxel > 4.0, "{res:?}");
+    }
+
+    #[test]
+    fn a_real_leak_is_still_an_error_at_every_voxel_size() {
+        let east = solid(13, [512., -32., 0.], [544., 200., 512.], "dev/w") + &solid(16, [512., 300., 0.], [544., 544., 512.], "dev/w");
+        let mut v = room_with(&east, "", "");
+        assert!(cull_faces(&mut v, 4.0).is_err());
     }
 }

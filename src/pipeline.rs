@@ -598,7 +598,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
                 Err(e) => say.line(format!("  shrink skipped: {e}")),
             }
             match clean::cull_faces(&mut vmf, a.opts.voxel.min(4.0)) {
-                Ok(r) => say.line(format!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed", r.faces, r.removed)),
+                Ok(r) => say.line(format!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed (voxel {})", r.faces, r.removed, r.voxel)),
                 Err(e) => say.line(format!("  face cull skipped: {e}")),
             }
         }
