@@ -112,6 +112,14 @@ impl Vpk {
         self.files.len()
     }
 
+    /// Every stored path that starts with `prefix` (case-insensitive), sorted.
+    pub fn paths_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let p = norm(prefix);
+        let mut v: Vec<String> = self.files.keys().filter(|k| k.starts_with(&p)).cloned().collect();
+        v.sort();
+        v
+    }
+
     pub fn contains(&self, path: &str) -> bool {
         self.files.contains_key(&norm(path))
     }

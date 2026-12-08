@@ -4,7 +4,7 @@
 #
 # [sound] is what --move-sound-to-audio-prefab applies. Layout verified on kz_redemption_csgo: the importer
 #   left point_soundevent in _gameplay and put env_soundscape in _audio.
-# [extended] is only applied with --organize-prefabs. Those lines are cs2imp's PROPOSAL; they are NOT taken
+# [extended] is applied with the window's "Tidy prefabs" checkbox / --organize-prefabs. Those lines are cs2imp's PROPOSAL; they are NOT taken
 #   from Valve's importer and nothing here has been opened in Hammer. Edit freely, or pass --prefab-routes FILE.
 
 [sound]
@@ -14,6 +14,9 @@ env_soundscape_proxy = audio
 env_soundscape_triggerable = audio
 
 [extended]
+# Omni lights (the importer leaves them in _gameplay). `*` matches any class that starts with the text before it,
+# so light_omni2 and the older light_omni both land in the lighting prefab.
+light_omni* = lighting
 # CS2-only classes cs2imp itself adds; the importer does not know them.
 env_sky = environment
 env_gradient_fog = environment

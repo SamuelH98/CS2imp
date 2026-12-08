@@ -33,6 +33,8 @@ pub enum Group {
 #[derive(Clone, Debug, Default)]
 pub struct Routes {
     map: HashMap<String, (String, Group)>,
+    /// `light_omni* = lighting` style entries: (prefix, prefab, group). Exact entries win over these.
+    prefixes: Vec<(String, String, Group)>,
 }
 
 impl Routes {
@@ -54,7 +56,12 @@ impl Routes {
                     if k.is_empty() || !PREFABS.contains(&v) {
                         return Err(format!("prefab routes line {}: `{v}` is not one of {}", n + 1, PREFABS.join(", ")));
                     }
-                    r.map.insert(k.to_string(), (v.to_string(), group));
+                    match k.strip_suffix('*') {
+                        Some(prefix) if !prefix.is_empty() => r.prefixes.push((prefix.to_string(), v.to_string(), group)),
+                        _ => {
+                            r.map.insert(k.to_string(), (v.to_string(), group));
+                        }
+                    }
                 }
             }
         }
@@ -63,15 +70,22 @@ impl Routes {
 
     /// Keep only the groups asked for.
     pub fn only(&self, sound: bool, extended: bool) -> Routes {
-        Routes { map: self.map.iter().filter(|(_, (_, g))| (*g == Group::Sound && sound) || (*g == Group::Extended && extended)).map(|(k, v)| (k.clone(), v.clone())).collect() }
+        let keep = |g: Group| (g == Group::Sound && sound) || (g == Group::Extended && extended);
+        Routes {
+            map: self.map.iter().filter(|(_, (_, g))| keep(*g)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            prefixes: self.prefixes.iter().filter(|(_, _, g)| keep(*g)).cloned().collect(),
+        }
     }
 
     pub fn target(&self, class: &str) -> Option<&str> {
-        self.map.get(class).map(|(t, _)| t.as_str())
+        if let Some((t, _)) = self.map.get(class) {
+            return Some(t.as_str());
+        }
+        self.prefixes.iter().find(|(p, _, _)| class.starts_with(p.as_str())).map(|(_, t, _)| t.as_str())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.map.is_empty() && self.prefixes.is_empty()
     }
 }
 
@@ -758,6 +772,37 @@ pub fn organize(dir: &Path, map: &str, routes: &Routes, dry_run: bool) -> Result
     Ok(out)
 }
 
+/// Replace one `.vmap` with new bytes the same careful way `organize` does: the new bytes must parse, the original
+/// is kept as `*.cs2imp_bak` (a later backup gets `.2`, `.3`, ... so the first one stays the importer's original),
+/// and the file is swapped in through a temp file.
+pub fn write_vmap_safely(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    Doc::read(bytes).map_err(|e| format!("{}: rewritten file does not parse: {e}", path.display()))?;
+    let current = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut b = backup_path(path);
+    let mut n = 1;
+    let mut create = true;
+    while b.exists() {
+        if fs::read(&b).map(|x| x == current).unwrap_or(false) {
+            create = false;
+            break;
+        }
+        n += 1;
+        let mut s = backup_path(path).into_os_string();
+        s.push(format!(".{n}"));
+        b = PathBuf::from(s);
+    }
+    if create {
+        fs::write(&b, &current).map_err(|e| format!("could not write backup {}: {e}", b.display()))?;
+    }
+    let tmp = tmp_path(path);
+    fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("{}: {e}", path.display()));
+    }
+    Ok(())
+}
+
 fn tmp_path(p: &Path) -> PathBuf {
     let mut s = p.as_os_str().to_os_string();
     s.push(".cs2imp_tmp");
@@ -1077,5 +1122,18 @@ mod tests {
         assert_eq!(r.target("func_dustcloud"), None);
         assert_eq!(r.target("trigger_teleport"), None);
         assert_eq!(r.target("point_soundevent"), None);
+    }
+
+    #[test]
+    fn wildcard_routes_match_by_prefix_and_exact_entries_win() {
+        let r = Routes::parse("[extended]\nlight_omni* = lighting\nlight_omni_special = gameplay\n").unwrap().only(false, true);
+        assert_eq!(r.target("light_omni2"), Some("lighting"));
+        assert_eq!(r.target("light_omni"), Some("lighting"));
+        assert_eq!(r.target("light_omni_special"), Some("gameplay"));
+        assert_eq!(r.target("light_spot"), None);
+        assert!(Routes::parse("[extended]\nlight_omni* = lighting\n").unwrap().only(true, false).is_empty());
+        let d = Routes::parse(DEFAULT_ROUTES).unwrap().only(true, true);
+        assert_eq!(d.target("light_omni2"), Some("lighting"));
+        assert_eq!(d.target("point_soundevent"), Some("audio"));
     }
 }

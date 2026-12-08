@@ -7,6 +7,7 @@ mod bsp;
 mod clean;
 mod decompile;
 mod dmx;
+mod fixmat;
 mod geom;
 #[cfg(feature = "gui")]
 mod gui;
@@ -48,12 +49,12 @@ USAGE:
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
                 [--no-sky] [--no-lighting] [--no-probes] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
-                [--move-sound-to-audio-prefab] [--organize-prefabs] [--prefab-routes routes.txt]
+                [--tidy-prefabs | --move-sound-to-audio-prefab | --organize-prefabs] [--prefab-routes routes.txt]
   cs2imp prefabs <maps/prefabs/<map> dir> --map <map> [--extended] [--prefab-routes routes.txt] [--dry-run] [--restore]
                                   move entities between the importer's per-map prefab .vmap files (backs up first; EXPERIMENTAL)
   cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
-  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--no-trim]
-                                  the same one-step conversion, from the command line
+  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--no-trim] [--no-tidy-prefabs]
+                                  the same one-step conversion, from the command line (prefabs are tidied unless --no-tidy-prefabs)
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
              [--width 4096] [--yaw 0] [--hdr] [--no-cross]
@@ -329,8 +330,8 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         sounds: !a.sw.contains("no-sounds"),
         particles: !a.sw.contains("no-particles"),
         particle_map: a.val.get("particle-map").map(PathBuf::from),
-        move_sound: a.sw.contains("move-sound-to-audio-prefab"),
-        organize_prefabs: a.sw.contains("organize-prefabs"),
+        move_sound: a.sw.contains("move-sound-to-audio-prefab") || a.sw.contains("tidy-prefabs"),
+        organize_prefabs: a.sw.contains("organize-prefabs") || a.sw.contains("tidy-prefabs"),
         prefab_routes: a.val.get("prefab-routes").map(PathBuf::from),
         dry_run: a.sw.contains("dry-run"),
         no_import: a.sw.contains("no-import"),
@@ -370,7 +371,7 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             cs2: a.val.get("cs2").map(PathBuf::from),
             s1: a.val.get("s1").map(PathBuf::from),
             trim: !a.sw.contains("no-trim"),
-            move_sound_to_audio_prefab: a.sw.contains("move-sound-to-audio-prefab"),
+            tidy_prefabs: !a.sw.contains("no-tidy-prefabs"),
             bsp,
         },
         progress::Reporter::console(),

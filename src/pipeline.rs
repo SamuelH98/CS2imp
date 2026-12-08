@@ -738,6 +738,8 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     }
 
     tool_stubs(&say, &a.cs2game, &addon_content, &vmf_path);
+    // last: whatever the maps still reference that exists nowhere becomes a CS2 material (or a gray stand-in)
+    crate::fixmat::run(&say, &a.cs2game, &a.addon, &addon_content, false);
 
     say.step(5, STEPS, "Done");
     say.line(format!("  raw VMF kept at {}", raw_path.display()));
