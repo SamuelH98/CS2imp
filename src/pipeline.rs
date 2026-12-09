@@ -409,6 +409,12 @@ pub struct ImportArgs {
     pub sky: bool,
     pub lighting: bool,
     pub probes: bool,
+    /// Fix the number of rooms (min, max) instead of detecting it. `(n, n)` = exactly n.
+    pub probe_rooms: Option<(usize, usize)>,
+    /// Cull sealed air gaps (hollows too small to stand in); off keeps every pocket with an entity in it.
+    pub air_gap_cull: bool,
+    /// Fade the edges of cubemaps that overlap a larger one a lot (only where that is safe, see probes.rs).
+    pub edge_fade: bool,
     pub sounds: bool,
     pub particles: bool,
     /// `particle_map.txt` (Source 1 effect name = CS2 .vpcf path). Defaults to `<s1content>/particle_map.txt`.
@@ -462,6 +468,7 @@ fn organize_prefabs_with(say: &Reporter, tidy: crate::prefabs::Tidy, routes_file
 
 pub fn run_import(a: ImportArgs) -> Result<(), String> {
     let say = a.say.clone();
+    crate::clean::set_pocket_filter(a.air_gap_cull);
     let cfg = load_config(a.config.as_deref())?;
     let s = |p: &Path| p.to_string_lossy().to_string();
     if s(&a.s1content).contains(' ') {
@@ -657,7 +664,15 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         }
     }
     if a.probes {
-        match crate::probes::plan(&vmf, &crate::probes::ProbeOpts::default()) {
+        let mut popts = crate::probes::ProbeOpts::default();
+        if !a.edge_fade {
+            popts.fade_overlap = 0.0;
+        }
+        if let Some((lo, hi)) = a.probe_rooms {
+            popts.min_rooms = lo;
+            popts.max_rooms = hi;
+        }
+        match crate::probes::plan(&vmf, &popts) {
             Ok(plan) => {
                 let n = crate::probes::insert(&mut vmf, &plan);
                 fs::write(work_dir.join(format!("{}.probes.txt", a.map)), crate::probes::describe(&plan)).map_err(|e| e.to_string())?;

@@ -18,8 +18,8 @@
 //!     The result is clamped to `min_rooms..=max_rooms`.
 //!  4. A room whose box is bigger than `max_room_size` is cut in halves along its long axis (median cut,
 //!     so the halves tile instead of piling on top of each other); `min_rooms` splits the largest box.
-//!  5. Each room gets one probe: origin at the widest point of the room (or at a mapper `env_cubemap`
-//!     inside it), box = tight bounds of its air plus `margin`, which is what makes neighbours overlap.
+//!  5. Each room gets one probe: origin at the roomy spot nearest the middle of the room (or at a mapper `env_cubemap`
+//!     inside it), box = tight bounds of its air, grown by `margin` only toward another room's air.
 //!
 //! Nothing here depends on the map: no names, sizes or coordinates are assumed.
 
@@ -35,19 +35,24 @@ pub struct Probe {
     /// Relative to `origin`.
     pub mins: V3,
     pub maxs: V3,
-    /// The origin is the map's own `env_cubemap` (otherwise the widest point of the room).
+    /// The origin is the map's own `env_cubemap` (otherwise the roomy spot nearest the middle of the room).
     pub from_cubemap: bool,
+    /// `edge_fade_dists`: how far in from the box faces this volume fades into its neighbours, per axis.
+    /// Zero on an axis (the usual case) means no fade there.
+    pub fade: V3,
 }
 
 pub struct ProbeOpts {
-    /// Each box is grown by this much on every side. This is the overlap between neighbouring rooms.
+    /// How far a box reaches into a neighbouring room's air (through a doorway side). A box is never grown
+    /// into solid rock or the void; this is the overlap between neighbouring rooms.
     pub margin: f64,
     pub voxel: f64,
     /// Never fewer rooms than this (the largest room is split to get there).
     pub min_rooms: usize,
     /// Never more rooms than this (the most connected neighbours are merged to get there).
     pub max_rooms: usize,
-    /// A room wider than this on any axis is split in halves. 0 turns it off.
+    /// A room wider than this on any axis is split in halves. 0 (the default) keeps every room whole: one
+    /// room, one probe.
     pub max_room_size: f64,
     /// Rooms with less air than this (units^3) are folded into a neighbour.
     pub min_volume: f64,
@@ -55,6 +60,9 @@ pub struct ProbeOpts {
     pub min_share: f64,
     /// Two rooms merge while `pass width / wider clearance * box fill` is at least this (0..1).
     pub merge_threshold: f64,
+    /// A probe whose box overlaps a larger probe's by at least this share of its own volume may get an edge
+    /// fade into it. 0 turns edge fades off.
+    pub fade_overlap: f64,
 }
 
 impl Default for ProbeOpts {
@@ -64,30 +72,35 @@ impl Default for ProbeOpts {
             voxel: 16.0,
             min_rooms: 1,
             max_rooms: 64,
-            max_room_size: 4096.0,
+            max_room_size: 0.0,
             min_volume: 96.0 * 96.0 * 96.0,
             min_share: 0.005,
             merge_threshold: 0.3,
+            fade_overlap: 0.2,
         }
     }
 }
 
 /// Basins whose separating pass is at least this fraction of the lower peak are the same basin.
 const BASIN_MERGE: f32 = 0.85;
+/// ...and, for a basin that is a real space (wider than a doorway), the pass is at least this fraction of
+/// the higher peak (a corridor that opens fully into a hall is
+/// still a corridor, not a bump of the hall).
+const BASIN_REL: f32 = 0.5;
 /// Clearance (units) below which a passage is a doorway/vent/corridor mouth and always separates rooms
 /// (opening <= 128u wide; Source doors are 64u).
 const DOOR_PASS: f32 = 64.0;
 /// Clearance (units) at a pass above which two spaces count as one open space: the opening is then at
 /// least ~3 player widths wide. Source doorways and corridors are 64-128u wide, i.e. 32-64u of clearance.
 const OPEN_PASS: f32 = 128.0;
-/// Two regions joined by a wide pass whose boxes overlap by at least this share of the smaller box...
-const PAIR_OVERLAP: f64 = 0.3;
-/// ...and whose union box is at least this full of air, are merged as one fragmented open space.
-const PAIR_FILL: f64 = 0.45;
+/// The smaller of two regions is part of the other room when this share of its box lies inside the other's.
+const CONTAINED: f64 = 0.7;
 /// Clearance (units) of a hall: at least ~640u across, far bigger than any corridor or ordinary room.
 const HALL_CLEARANCE: f32 = 320.0;
-/// Openness given to such a wide pass even when it is small next to the spaces it joins.
-const OPEN_FLOOR: f64 = 0.6;
+/// A probe origin must have at least this share of the room's widest clearance (so it is not in a nook).
+const ORIGIN_OPEN: f32 = 0.6;
+/// A room's body is the part of it with at least this share of the room's peak clearance.
+const BODY_FRAC: f32 = 0.3;
 /// Largest coarse grid (cells, with padding) the planner will allocate.
 const MAX_COARSE: usize = 32_000_000;
 
@@ -204,36 +217,35 @@ fn box_cells(lo: [i32; 3], hi: [i32; 3]) -> f64 {
 }
 
 impl Region {
-    /// How open the connection is times how box-shaped the union stays (0..1).
+    /// How likely two neighbouring regions are one room (0..1).
     ///
-    /// Openness is `pass / wider clearance`, but a pass wider than `OPEN_PASS` units is open space whatever
-    /// the ratio says (a 400u opening into a 1300u cavern is not a door), and a pass narrower than a
-    /// doorway keeps its plain ratio. Both are in game units, so no map size is assumed.
+    /// * a passage narrower than a doorway always separates rooms;
+    /// * a region whose box lies mostly inside the other's box (pillars, an inner structure, a nook of
+    ///   one big hall) is part of that room;
+    /// * two big halls joined by a wide pass are one space;
+    /// * otherwise `pass / wider clearance` times how box-shaped the union stays: a narrow corridor
+    ///   opening into a big room scores low (its width is small next to the room), two similar rooms
+    ///   joined by a wide opening score high.
+    ///
+    /// Everything is in game units or ratios, so no map size is assumed.
     fn score(a: &Region, b: &Region, pass: f32) -> f64 {
         if pass < DOOR_PASS {
             return 0.0; // a doorway or narrower: always the border between two rooms
         }
         let vol = |lo: [i32; 3], hi: [i32; 3]| (0..3).map(|k| (hi[k] - lo[k]).max(0) as f64).product::<f64>();
-        let ulo = [a.lo[0].min(b.lo[0]), a.lo[1].min(b.lo[1]), a.lo[2].min(b.lo[2])];
-        let uhi = [a.hi[0].max(b.hi[0]), a.hi[1].max(b.hi[1]), a.hi[2].max(b.hi[2])];
-        let union_fill = (a.cnt + b.cnt) as f64 / vol(ulo, uhi);
-        // boxes sitting on top of each other across a wide opening, and the union is still box-shaped:
-        // one open space that the watershed cut into pieces (not an L-shaped room, not a corridor)
         let ol = [a.lo[0].max(b.lo[0]), a.lo[1].max(b.lo[1]), a.lo[2].max(b.lo[2])];
         let oh = [a.hi[0].min(b.hi[0]), a.hi[1].min(b.hi[1]), a.hi[2].min(b.hi[2])];
-        if pass >= OPEN_PASS && union_fill >= PAIR_FILL && vol(ol, oh) >= PAIR_OVERLAP * vol(a.lo, a.hi).min(vol(b.lo, b.hi)) {
+        let inside = vol(ol, oh) / vol(a.lo, a.hi).min(vol(b.lo, b.hi)).max(1.0);
+        if inside >= CONTAINED {
             return 1.0;
         }
         if pass >= OPEN_PASS && a.peak.min(b.peak) >= HALL_CLEARANCE {
-            return 1.0; // two big halls joined by a wide pass: where one ends is arbitrary, it is one space
+            return 1.0; // two big halls joined by a wide pass: where one ends is arbitrary
         }
-        let mut open = (pass / a.peak.max(b.peak).max(1e-3)).min(1.0) as f64;
-        if pass >= OPEN_PASS {
-            open = open.max(OPEN_FLOOR);
-        }
-        let lo = [a.lo[0].min(b.lo[0]), a.lo[1].min(b.lo[1]), a.lo[2].min(b.lo[2])];
-        let hi = [a.hi[0].max(b.hi[0]), a.hi[1].max(b.hi[1]), a.hi[2].max(b.hi[2])];
-        let fill = (a.cnt + b.cnt) as f64 / box_cells(lo, hi);
+        let open = (pass / a.peak.max(b.peak).max(1e-3)).min(1.0) as f64;
+        let ulo = [a.lo[0].min(b.lo[0]), a.lo[1].min(b.lo[1]), a.lo[2].min(b.lo[2])];
+        let uhi = [a.hi[0].max(b.hi[0]), a.hi[1].max(b.hi[1]), a.hi[2].max(b.hi[2])];
+        let fill = (a.cnt + b.cnt) as f64 / vol(ulo, uhi);
         open * fill.min(1.0)
     }
 }
@@ -374,7 +386,8 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
                 roots.sort_by(|&x, &y| peak[y as usize].partial_cmp(&peak[x as usize]).unwrap().then(x.cmp(&y)));
                 let root = roots[0];
                 for &r in &roots[1..] {
-                    if e >= BASIN_MERGE * peak[root as usize].min(peak[r as usize]) {
+                    let (hi, lo) = (peak[root as usize], peak[r as usize]);
+                    if e >= BASIN_MERGE * hi.min(lo) && (hi.min(lo) < DOOR_PASS || e >= BASIN_REL * hi.max(lo)) {
                         parent[r as usize] = root;
                     }
                 }
@@ -433,6 +446,24 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
         let (&nb, _) = regions[v].nbr.iter().max_by(|a, b| a.1.partial_cmp(b.1).unwrap().then(b.0.cmp(a.0))).unwrap();
         merge(&mut regions, &mut to, nb, v);
     }
+    // tiny pockets that touch nothing (a cell behind bars, a closet reached by a trigger) are not rooms:
+    // they belong to the nearest real room, whose box then covers them
+    let gap = |a: &Region, b: &Region| -> i64 { (0..3).map(|k| (a.lo[k].max(b.lo[k]) - a.hi[k].min(b.hi[k])).max(0) as i64).sum() };
+    let orphans: Vec<usize> = (0..regions.len()).filter(|&i| regions[i].alive && tiny(&regions[i]) && regions[i].nbr.is_empty()).collect();
+    for v in orphans {
+        let target = (0..regions.len()).filter(|&j| j != v && regions[j].alive && !tiny(&regions[j])).min_by_key(|&j| (gap(&regions[v], &regions[j]), j));
+        if let Some(t) = target {
+            let (cnt, lo, hi) = (regions[v].cnt, regions[v].lo, regions[v].hi);
+            let g = &mut regions[t];
+            g.cnt += cnt;
+            for k in 0..3 {
+                g.lo[k] = g.lo[k].min(lo[k]);
+                g.hi[k] = g.hi[k].max(hi[k]);
+            }
+            regions[v].alive = false;
+            to[v] = t;
+        }
+    }
     let max_rooms = o.max_rooms.max(1);
     let min_rooms = o.min_rooms.max(1).min(max_rooms);
     loop {
@@ -471,6 +502,73 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
             rooms.len() - 1
         });
         rooms[k].cells.push(c);
+    }
+
+    // tails: a basin can own a long stretch that is much thinner than its body (a corridor with no clearance
+    // peak of its own just inherits the hall's label). Cells farther from the body than the rim of the
+    // room are cut loose; those that connect to each other become a room of their own.
+    for _ in 0..3 {
+        let mut orphans: Vec<(usize, u32)> = Vec::new();
+        for (k, r) in rooms.iter().enumerate() {
+            let pk = r.cells.iter().map(|&c| dist(c as usize)).fold(0f32, f32::max);
+            let body = pk * BODY_FRAC;
+            let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for &c in &r.cells {
+                if dist(c as usize) >= body {
+                    let p = d.xyz(c as usize);
+                    for a in 0..3 {
+                        lo[a] = lo[a].min(p[a]);
+                        hi[a] = hi[a].max(p[a]);
+                    }
+                }
+            }
+            let grow = (body as f64 / r_units).ceil() as i32 + 1;
+            for &c in &r.cells {
+                let p = d.xyz(c as usize);
+                if (0..3).any(|a| p[a] < lo[a] - grow || p[a] > hi[a] + grow) {
+                    orphans.push((k, c));
+                }
+            }
+        }
+        if orphans.is_empty() {
+            break;
+        }
+        let from: HashMap<u32, usize> = orphans.iter().map(|&(k, c)| (c, k)).collect();
+        for r in rooms.iter_mut() {
+            r.cells.retain(|c| !from.contains_key(c));
+        }
+        let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut keys: Vec<u32> = from.keys().copied().collect();
+        keys.sort_unstable();
+        let mut grew = false;
+        for st in keys {
+            if !seen.insert(st) {
+                continue;
+            }
+            let mut comp = vec![st];
+            let mut q = VecDeque::from([st]);
+            while let Some(c) = q.pop_front() {
+                for off in offs {
+                    let n = (c as isize + off) as u32;
+                    if from.contains_key(&n) && seen.insert(n) {
+                        comp.push(n);
+                        q.push_back(n);
+                    }
+                }
+            }
+            if (comp.len() as f64) * cell_vol >= (tiny_below * 0.1).max(o.min_volume) {
+                rooms.push(Room { cells: comp });
+                grew = true;
+            } else {
+                // a scrap: back to the room it came from
+                let k = from[&st];
+                rooms[k].cells.extend(comp);
+            }
+        }
+        rooms.retain(|r| !r.cells.is_empty());
+        if !grew {
+            break;
+        }
     }
 
     // oversized rooms: median cut along the long axis (halves tile, they do not pile up)
@@ -575,11 +673,26 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
         .collect();
     cubes.sort_by(|a, b| (a.x, a.y, a.z).partial_cmp(&(b.x, b.y, b.z)).unwrap());
 
-    // ---- origin = widest point; box = tight air bounds + margin
+    // ---- origin = middle of the room; box = tight air bounds + margin
     let nrooms = rooms.len();
     let mut origin: Vec<Option<(V3, bool)>> = vec![None; nrooms];
     for (k, r) in rooms.iter().enumerate() {
-        let &pk = r.cells.iter().max_by(|&&a, &&b| d2[a as usize].partial_cmp(&d2[b as usize]).unwrap().then(b.cmp(&a))).unwrap();
+        // the capture point: among the roomy cells (at least ORIGIN_OPEN of the room's widest clearance) the
+        // one nearest the middle of the room's box, so a box-projected cubemap is not skewed to one side
+        let peak_d2 = r.cells.iter().map(|&c| d2[c as usize]).fold(0f32, f32::max);
+        let (blo, bhi) = room_box(r, &d);
+        let mid = [(blo[0] + bhi[0]) as f64 / 2.0, (blo[1] + bhi[1]) as f64 / 2.0, (blo[2] + bhi[2]) as f64 / 2.0];
+        let far = |c: u32| {
+            let p = d.xyz(c as usize);
+            (0..3).map(|a| (p[a] as f64 + 0.5 - mid[a]).powi(2)).sum::<f64>()
+        };
+        let roomy = peak_d2 * ORIGIN_OPEN * ORIGIN_OPEN;
+        let &pk = r
+            .cells
+            .iter()
+            .filter(|&&c| d2[c as usize] >= roomy)
+            .min_by(|&&a, &&b| far(a).partial_cmp(&far(b)).unwrap().then(a.cmp(&b)))
+            .unwrap();
         let pc = d.xyz(pk as usize);
         let centre = v3(
             grid.o.x + (pc[0] as f64 + 0.5) * r_units,
@@ -635,18 +748,114 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
         lo[k as usize] = lo[k as usize].min(p - v3(h, h, h));
         hi[k as usize] = hi[k as usize].max(p + v3(h, h, h));
     });
-    let m = v3(o.margin, o.margin, o.margin);
+    // Boxes are the room's air, tight. `margin` is only added on a face where the slab it adds holds air of
+    // another room (so neighbours overlap through a doorway), never into solid rock or the void, and the
+    // result never leaves the playable air's overall bounds.
+    // A voxel that touches a wall counts as solid, so a room's air stops up to one voxel short of its walls:
+    // every box is grown by one voxel to reach the wall surface (into the wall, never into open void).
+    let infl = v3(s, s, s);
+    let (mut gmin, mut gmax) = (v3(f64::MAX, f64::MAX, f64::MAX), v3(f64::MIN, f64::MIN, f64::MIN));
+    for k in 0..nrooms {
+        if lo[k].x <= hi[k].x {
+            gmin = gmin.min(lo[k] - infl);
+            gmax = gmax.max(hi[k] + infl);
+        }
+    }
+    let axis = |p: V3, a: usize| [p.x, p.y, p.z][a];
+    let with = |p: V3, a: usize, x: f64| match a {
+        0 => v3(x, p.y, p.z),
+        1 => v3(p.x, x, p.z),
+        _ => v3(p.x, p.y, x),
+    };
+    let slab_has_air = |l: V3, u: V3| {
+        let (c0, c1) = (grid.cell_of(l + v3(0.01, 0.01, 0.01)), grid.cell_of(u - v3(0.01, 0.01, 0.01)));
+        (c0.0..=c1.0).any(|x| (c0.1..=c1.1).any(|y| (c0.2..=c1.2).any(|z| fill.air.get((x, y, z)))))
+    };
     let mut out: Vec<Probe> = Vec::new();
     for k in 0..nrooms {
         if lo[k].x > hi[k].x {
             continue;
         }
         let (origin, from_cubemap) = origin[k].unwrap();
-        let (l, u) = ((lo[k] - m).min(origin - m), (hi[k] + m).max(origin + m));
-        out.push(Probe { origin, mins: l - origin, maxs: u - origin, from_cubemap });
+        let (tl, tu) = ((lo[k] - infl).min(origin), (hi[k] + infl).max(origin));
+        let (mut l, mut u) = (tl, tu);
+        for a in 0..3 {
+            let (lo_edge, hi_edge) = (axis(tl, a), axis(tu, a));
+            let lo_slab = (with(tl, a, (lo_edge - o.margin).max(axis(gmin, a))), with(tu, a, lo_edge));
+            if axis(lo_slab.0, a) < lo_edge && slab_has_air(lo_slab.0, lo_slab.1) {
+                l = with(l, a, axis(lo_slab.0, a));
+            }
+            let hi_slab = (with(tl, a, hi_edge), with(tu, a, (hi_edge + o.margin).min(axis(gmax, a))));
+            if axis(hi_slab.1, a) > hi_edge && slab_has_air(hi_slab.0, hi_slab.1) {
+                u = with(u, a, axis(hi_slab.1, a));
+            }
+        }
+        out.push(Probe { origin, mins: l - origin, maxs: u - origin, from_cubemap, fade: v3(0.0, 0.0, 0.0) });
+    }
+    if o.fade_overlap > 0.0 {
+        edge_fades(&mut out, o.fade_overlap);
     }
     out.sort_by(|a, b| (a.origin.x, a.origin.y, a.origin.z).partial_cmp(&(b.origin.x, b.origin.y, b.origin.z)).unwrap());
     Ok(out)
+}
+
+/// Edge fades, only where they are needed and only where they are safe.
+///
+/// `edge_fade_dists` is one distance per axis, applied to both faces of that axis, and it dims the volume
+/// towards its faces. That is right where another volume sits underneath to take over, and wrong at a face
+/// with nothing behind it (a wall: the volume would just go dark there). So a probe gets a fade on an axis
+/// only if
+///  * it is the *smaller* of two overlapping probes (the bigger one stays at full strength, so the overlap is
+///    not dimmed twice), and the overlap is at least `min_share` of its own volume, and
+///  * the overlap crosses its face on that axis, on BOTH sides of that axis (each from some larger neighbour).
+/// The distance is the shallowest of those overlaps, at most a quarter of the box and 256u, and anything under
+/// 16u is dropped. Probes that need nothing keep a zero vector and get no key at all.
+fn edge_fades(probes: &mut [Probe], min_share: f64) {
+    const MAX_FADE: f64 = 256.0;
+    const MIN_FADE: f64 = 16.0;
+    let bx = |p: &Probe| {
+        let (l, u) = (p.origin + p.mins, p.origin + p.maxs);
+        ([l.x, l.y, l.z], [u.x, u.y, u.z])
+    };
+    let vol = |l: [f64; 3], u: [f64; 3]| (0..3).map(|a| (u[a] - l[a]).max(0.0)).product::<f64>();
+    let boxes: Vec<([f64; 3], [f64; 3])> = probes.iter().map(bx).collect();
+    for i in 0..probes.len() {
+        let (li, ui) = boxes[i];
+        let vi = vol(li, ui);
+        let (mut d_lo, mut d_hi) = ([0f64; 3], [0f64; 3]);
+        for j in 0..probes.len() {
+            let (lj, uj) = boxes[j];
+            let vj = vol(lj, uj);
+            if j == i || vj < vi || (vj == vi && j < i) {
+                continue; // only the smaller of the two fades
+            }
+            let ol: [f64; 3] = std::array::from_fn(|a| li[a].max(lj[a]));
+            let ou: [f64; 3] = std::array::from_fn(|a| ui[a].min(uj[a]));
+            if (0..3).any(|a| ou[a] <= ol[a]) || vol(ol, ou) < min_share * vi {
+                continue;
+            }
+            for a in 0..3 {
+                let crosses_lo = lj[a] <= li[a] + 1e-6 && uj[a] < ui[a] - 1e-6;
+                let crosses_hi = uj[a] >= ui[a] - 1e-6 && lj[a] > li[a] + 1e-6;
+                if crosses_lo {
+                    d_lo[a] = d_lo[a].max(uj[a] - li[a]);
+                }
+                if crosses_hi {
+                    d_hi[a] = d_hi[a].max(ui[a] - lj[a]);
+                }
+            }
+        }
+        let mut fade = [0f64; 3];
+        for a in 0..3 {
+            if d_lo[a] > 0.0 && d_hi[a] > 0.0 {
+                let d = d_lo[a].min(d_hi[a]).min(0.25 * (ui[a] - li[a])).min(MAX_FADE);
+                if d >= MIN_FADE {
+                    fade[a] = d.floor();
+                }
+            }
+        }
+        probes[i].fade = v3(fade[0], fade[1], fade[2]);
+    }
 }
 
 fn f(x: f64) -> String {
@@ -673,6 +882,9 @@ pub fn insert(vmf: &mut Vmf, probes: &[Probe]) -> usize {
         e.set("box_mins", format!("{} {} {}", f(p.mins.x), f(p.mins.y), f(p.mins.z)));
         e.set("box_maxs", format!("{} {} {}", f(p.maxs.x), f(p.maxs.y), f(p.maxs.z)));
         e.set("angles", "0 0 0".into());
+        if p.fade.x > 0.0 || p.fade.y > 0.0 || p.fade.z > 0.0 {
+            e.set("edge_fade_dists", format!("{} {} {}", f(p.fade.x), f(p.fade.y), f(p.fade.z)));
+        }
         vmf.roots.push(e);
         id += 1;
     }
@@ -696,7 +908,7 @@ pub fn overlap_share(probes: &[Probe]) -> f64 {
 pub fn describe(probes: &[Probe]) -> String {
     let cubes = probes.iter().filter(|p| p.from_cubemap).count();
     let mut s = format!(
-        "{} env_combined_light_probe_volume entities, one per room ({} at the map's own env_cubemap points, {} at the room's widest point); box overlap {:.1}% of box volume\n\n# origin | box_mins | box_maxs\n",
+        "{} env_combined_light_probe_volume entities, one per room ({} at the map's own env_cubemap points, {} at the middle of the room); box overlap {:.1}% of box volume\n\n# origin | box_mins | box_maxs | edge fade (- = none)\n",
         probes.len(),
         cubes,
         probes.len() - cubes,
@@ -704,8 +916,9 @@ pub fn describe(probes: &[Probe]) -> String {
     );
     for p in probes {
         s += &format!(
-            "{} {} {} | {} {} {} | {} {} {}\n",
-            f(p.origin.x), f(p.origin.y), f(p.origin.z), f(p.mins.x), f(p.mins.y), f(p.mins.z), f(p.maxs.x), f(p.maxs.y), f(p.maxs.z)
+            "{} {} {} | {} {} {} | {} {} {} | {}\n",
+            f(p.origin.x), f(p.origin.y), f(p.origin.z), f(p.mins.x), f(p.mins.y), f(p.mins.z), f(p.maxs.x), f(p.maxs.y), f(p.maxs.z),
+            if p.fade.x > 0.0 || p.fade.y > 0.0 || p.fade.z > 0.0 { format!("{} {} {}", f(p.fade.x), f(p.fade.y), f(p.fade.z)) } else { "-".into() }
         );
     }
     s
@@ -853,7 +1066,7 @@ mod tests {
         };
         let one = plan(&map_at(&hall(2048.0), [256., 256., 32.], ""), &ProbeOpts::default()).unwrap();
         assert_eq!(one.len(), 1, "{one:?}");
-        let long = plan(&map_at(&hall(10000.0), [256., 256., 32.], ""), &ProbeOpts::default()).unwrap();
+        let long = plan(&map_at(&hall(10000.0), [256., 256., 32.], ""), &ProbeOpts { max_room_size: 4096.0, ..Default::default() }).unwrap();
         assert!((3..=6).contains(&long.len()), "{} tiles", long.len());
         let (mut lo, mut hi) = (f64::MAX, f64::MIN);
         for x in &long {
@@ -904,5 +1117,114 @@ mod tests {
         let a = rooms_of(2, 2, 1.0, [0.0; 3], &o);
         let b = rooms_of(2, 2, 1.0, [0.0; 3], &o);
         assert_eq!(format!("{a:?}"), format!("{b:?}"));
+    }
+
+    #[test]
+    fn a_corridor_leaving_a_hall_is_not_part_of_the_hall() {
+        // 1024 x 1024 x 512 hall, then a 128 wide, 224 tall corridor running 2000u away from it, wide open
+        // at the mouth (no door): the corridor is its own room and the hall's box stops at the hall.
+        let world = solid(1, [-32., -32., -32.], [3100., 1056., 0.])
+            + &solid(2, [-32., -32., 512.], [1056., 1056., 544.])
+            + &solid(3, [1024., -32., 224.], [3100., 1056., 256.])
+            + &solid(4, [-32., -32., 0.], [0., 1056., 512.])
+            + &solid(5, [0., -32., 0.], [1024., 0., 512.])
+            + &solid(6, [0., 1024., 0.], [1024., 1056., 512.])
+            + &solid(7, [1024., 0., 0.], [1056., 448., 512.])
+            + &solid(8, [1024., 576., 0.], [1056., 1024., 512.])
+            + &solid(9, [1056., 416., 0.], [3100., 448., 256.])
+            + &solid(10, [1056., 576., 0.], [3100., 608., 256.])
+            + &solid(11, [3068., 416., 0.], [3100., 608., 256.])
+            + &solid(12, [1024., 448., 256.], [1056., 576., 512.]);
+        let p = plan(&map_at(&world, [512., 512., 32.], ""), &ProbeOpts::default()).unwrap();
+        assert!(p.len() >= 2, "{p:?}");
+        let hall = p.iter().find(|q| abs(q).0.x <= 0.0).expect("a probe in the hall");
+        assert!(abs(hall).1.x < 1024.0 + 400.0, "the hall's box must not run down the corridor: {:?}", abs(hall));
+        assert!(p.iter().any(|q| abs(q).1.x >= 3000.0), "the corridor's far end must be covered");
+    }
+
+    #[test]
+    fn boxes_never_reach_into_the_void_but_neighbours_still_overlap_through_a_doorway() {
+        // alone in a sealed chamber (interior 0..512): the box is the air, not the air plus a margin
+        let single = rooms_of(1, 1, 1.0, [0.0; 3], &ProbeOpts::default());
+        let (l, h) = abs(&single[0]);
+        assert!(l.x >= -16.0 && l.y >= -16.0 && l.z >= -16.0 && h.x <= 528.0 && h.y <= 528.0 && h.z <= 272.0, "{l:?} {h:?}");
+        // two chambers side by side: they reach into each other's air, but only on the facing sides
+        let two = rooms_of(2, 1, 1.0, [0.0; 3], &ProbeOpts::default());
+        assert_eq!(two.len(), 2);
+        let (a, b) = (abs(&two[0]), abs(&two[1]));
+        assert!(a.1.x > 512.0 + 16.0 && b.0.x < 544.0 - 16.0, "neighbours must overlap: {a:?} {b:?}");
+        assert!(a.0.x >= -16.0 && b.1.x <= 1056.0 + 16.0, "outer sides stay on the walls: {a:?} {b:?}");
+        assert!(a.0.y >= -16.0 && a.1.y <= 528.0 && b.1.z <= 272.0, "no growth up, down or sideways into rock");
+    }
+
+    fn boxp(l: [f64; 3], u: [f64; 3]) -> Probe {
+        let o = v3((l[0] + u[0]) / 2.0, (l[1] + u[1]) / 2.0, (l[2] + u[2]) / 2.0);
+        Probe { origin: o, mins: v3(l[0], l[1], l[2]) - o, maxs: v3(u[0], u[1], u[2]) - o, from_cubemap: false, fade: v3(0.0, 0.0, 0.0) }
+    }
+
+    fn fades(mut p: Vec<Probe>) -> Vec<[f64; 3]> {
+        edge_fades(&mut p, 0.2);
+        p.iter().map(|q| [q.fade.x, q.fade.y, q.fade.z]).collect()
+    }
+
+    #[test]
+    fn a_small_probe_between_two_bigger_ones_fades_on_that_axis_only() {
+        // big | small | big along x, the small one sunk 100u into each
+        let f = fades(vec![
+            boxp([0., 0., 0.], [1000., 500., 300.]),
+            boxp([900., 0., 0.], [1200., 500., 300.]),
+            boxp([1100., 0., 0.], [2100., 500., 300.]),
+        ]);
+        assert_eq!(f[0], [0.0; 3], "the bigger boxes stay at full strength");
+        assert_eq!(f[2], [0.0; 3]);
+        assert_eq!(f[1], [75.0, 0.0, 0.0], "quarter of its 300u width, never more than the 100u overlap allows");
+    }
+
+    #[test]
+    fn no_fade_when_only_one_side_has_a_neighbour_because_the_other_face_would_just_go_dark() {
+        let f = fades(vec![boxp([0., 0., 0.], [1000., 500., 300.]), boxp([900., 0., 0.], [1200., 500., 300.])]);
+        assert_eq!(f, vec![[0.0; 3], [0.0; 3]]);
+    }
+
+    #[test]
+    fn no_fade_for_a_light_overlap_or_when_the_small_box_is_inside_the_big_one() {
+        // 5u of overlap on each side: not "a lot"
+        let f = fades(vec![
+            boxp([0., 0., 0.], [1000., 500., 300.]),
+            boxp([995., 0., 0.], [1205., 500., 300.]),
+            boxp([1200., 0., 0.], [2100., 500., 300.]),
+        ]);
+        assert!(f.iter().all(|v| *v == [0.0; 3]), "{f:?}");
+        // a small box fully inside a big one crosses none of its faces on x
+        let f = fades(vec![boxp([0., 0., 0.], [2000., 500., 300.]), boxp([800., 100., 50.], [1200., 400., 250.])]);
+        assert!(f.iter().all(|v| *v == [0.0; 3]), "{f:?}");
+    }
+
+    #[test]
+    fn edge_fade_key_is_written_only_for_probes_that_have_one_and_can_be_switched_off() {
+        let (w, sp) = chambers(3, 1, 1.0, [0.0; 3], true);
+        let mut v = map_at(&w, sp, "");
+        let plain = plan(&v, &ProbeOpts::default()).unwrap();
+        assert!(plain.iter().all(|p| p.fade.x == 0.0 && p.fade.y == 0.0 && p.fade.z == 0.0), "ordinary margin overlap needs no fade: {plain:?}");
+        insert(&mut v, &plain);
+        assert!(!v.to_text().contains("edge_fade_dists"));
+        let mut p = vec![boxp([0., 0., 0.], [1000., 500., 300.]), boxp([900., 0., 0.], [1200., 500., 300.]), boxp([1100., 0., 0.], [2100., 500., 300.])];
+        edge_fades(&mut p, 0.2);
+        let mut w = Vmf::parse("world\n{\n\"id\" \"1\"\n\"classname\" \"worldspawn\"\n}\n").unwrap();
+        insert(&mut w, &p);
+        let t = w.to_text();
+        assert_eq!(t.matches("edge_fade_dists").count(), 1);
+        assert!(t.contains("\"edge_fade_dists\" \"75 0 0\""), "{t}");
+        // plan() with fades off never produces one
+        let off = plan(&map_at(&chambers(3, 1, 1.0, [0.0; 3], true).0, sp, ""), &ProbeOpts { margin: 200.0, fade_overlap: 0.0, ..Default::default() }).unwrap();
+        assert!(off.iter().all(|p| p.fade.x == 0.0));
+    }
+
+    #[test]
+    fn a_box_never_reaches_through_an_outer_wall_into_the_void() {
+        let p = rooms_of(1, 1, 1.0, [0.0; 3], &ProbeOpts::default());
+        assert_eq!(p.len(), 1);
+        let (l, u) = abs(&p[0]);
+        assert!(l.x >= -16.5 && l.y >= -16.5 && l.z >= -16.5 && u.x <= 528.5 && u.y <= 528.5 && u.z <= 272.5, "{l:?} {u:?}");
     }
 }

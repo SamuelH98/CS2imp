@@ -48,7 +48,7 @@ USAGE:
                 --s1-content <source1 content dir, no spaces> (--vmf <file> | --bsp <file>)
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
-                [--no-sky] [--no-lighting] [--no-probes] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
+                [--no-sky] [--no-lighting] [--no-probes] [--rooms 8-12] [--no-edge-fade] [--keep-air-gaps] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
                 [--tidy-prefabs | --move-sound-to-audio-prefab | --organize-prefabs] [--tidy-dust] [--prefab-routes routes.txt]
   cs2imp prefabs <maps/prefabs/<map> dir> --map <map> [--extended] [--prefab-routes routes.txt] [--dry-run] [--restore]
                                   move entities between the importer's per-map prefab .vmap files (backs up first; EXPERIMENTAL)
@@ -58,8 +58,8 @@ USAGE:
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
              [--width 4096] [--yaw 0] [--hdr] [--no-cross]
-  cs2imp probes <in.vmf> [-o out.vmf] [--rooms 8-12 | --rooms 10] [--max-room-size 4096] [--margin 64]
-                [--merge-threshold 0.3] [--voxel 16] [--dry-run]    one light probe + cubemap volume per detected room
+  cs2imp probes <in.vmf> [-o out.vmf] [--rooms 8-12 | --rooms 10] [--max-room-size 0] [--margin 64]
+                [--merge-threshold 0.3] [--fade-overlap 0.2 | --no-edge-fade] [--voxel 16] [--dry-run]    one light probe + cubemap volume per detected room
   cs2imp lighting <in.vmf> [-o out.vmf] [--sky-vmat materials/skybox/x.vmat] [--sun-scale 0.01] [--no-fog] [--dry-run]
   cs2imp inspect <in.vmf>
   cs2imp init-config [tools.cfg]
@@ -82,7 +82,7 @@ struct Args {
 
 const VALUED: &[&str] = &[
     "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content",
-    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "rooms", "max-room-size", "margin", "merge-threshold", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
+    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "rooms", "max-room-size", "margin", "merge-threshold", "fade-overlap", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
 ];
 
 fn parse_args(raw: &[String]) -> Args {
@@ -211,6 +211,22 @@ fn cmd_split_skybox(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// `--rooms 10` = exactly 10 rooms; `--rooms 8-12` = anything from 8 to 12.
+fn parse_rooms(x: &str) -> Result<(usize, usize), String> {
+    let bad = || "--rooms must be N or MIN-MAX, e.g. 10 or 8-12".to_string();
+    let (lo, hi) = match x.split_once('-') {
+        Some((lo, hi)) => (lo.trim().parse().map_err(|_| bad())?, hi.trim().parse().map_err(|_| bad())?),
+        None => {
+            let n: usize = x.trim().parse().map_err(|_| bad())?;
+            (n, n)
+        }
+    };
+    if lo == 0 || lo > hi {
+        return Err(bad());
+    }
+    Ok((lo, hi))
+}
+
 fn cmd_probes(a: &Args) -> Result<(), String> {
     let input = a.pos.get(1).ok_or("missing input VMF")?;
     let mut v = load(input)?;
@@ -222,6 +238,12 @@ fn cmd_probes(a: &Args) -> Result<(), String> {
     if let Some(x) = a.val.get("max-probes") {
         o.max_rooms = x.parse().map_err(|_| "--max-probes must be an integer")?;
     }
+    if a.sw.contains("no-edge-fade") {
+        o.fade_overlap = 0.0;
+    }
+    if let Some(x) = a.val.get("fade-overlap") {
+        o.fade_overlap = x.parse().map_err(|_| "--fade-overlap must be a number between 0 and 1 (0 = off)")?;
+    }
     if let Some(x) = a.val.get("margin") {
         o.margin = x.parse().map_err(|_| "--margin must be a number")?;
     }
@@ -229,21 +251,9 @@ fn cmd_probes(a: &Args) -> Result<(), String> {
         o.merge_threshold = x.parse().map_err(|_| "--merge-threshold must be a number between 0 and 1")?;
     }
     if let Some(x) = a.val.get("rooms") {
-        // "10" = exactly 10 rooms; "8-12" = anything from 8 to 12
-        let bad = || "--rooms must be N or MIN-MAX, e.g. 10 or 8-12";
-        match x.split_once('-') {
-            Some((lo, hi)) => {
-                o.min_rooms = lo.trim().parse().map_err(|_| bad())?;
-                o.max_rooms = hi.trim().parse().map_err(|_| bad())?;
-            }
-            None => {
-                o.min_rooms = x.trim().parse().map_err(|_| bad())?;
-                o.max_rooms = o.min_rooms;
-            }
-        }
-        if o.min_rooms == 0 || o.min_rooms > o.max_rooms {
-            return Err(bad().into());
-        }
+        let (lo, hi) = parse_rooms(x)?;
+        o.min_rooms = lo;
+        o.max_rooms = hi;
     }
     if let Some(x) = a.val.get("voxel") {
         o.voxel = x.parse().map_err(|_| "--voxel must be a number")?;
@@ -352,6 +362,12 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         sky: !a.sw.contains("no-sky"),
         lighting: !a.sw.contains("no-lighting"),
         probes: !a.sw.contains("no-probes"),
+        probe_rooms: match a.val.get("rooms") {
+            Some(x) => Some(parse_rooms(x)?),
+            None => None,
+        },
+        air_gap_cull: !a.sw.contains("keep-air-gaps"),
+        edge_fade: !a.sw.contains("no-edge-fade"),
         sounds: !a.sw.contains("no-sounds"),
         particles: !a.sw.contains("no-particles"),
         particle_map: a.val.get("particle-map").map(PathBuf::from),
@@ -412,6 +428,19 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             cs2: a.val.get("cs2").map(PathBuf::from),
             s1: a.val.get("s1").map(PathBuf::from),
             trim: !a.sw.contains("no-trim"),
+            probes: !a.sw.contains("no-probes"),
+            probe_rooms: match a.val.get("rooms") {
+                Some(x) => {
+                    let (lo, hi) = parse_rooms(x)?;
+                    if lo != hi {
+                        return Err("convert takes an exact room count: --rooms N (use the probes command for a range)".into());
+                    }
+                    Some(lo)
+                }
+                None => None,
+            },
+            air_gap_cull: !a.sw.contains("keep-air-gaps"),
+            edge_fade: !a.sw.contains("no-edge-fade"),
             tidy: tidy_from_switches(a, true),
             bsp,
         },

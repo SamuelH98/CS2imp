@@ -268,6 +268,14 @@ pub(crate) fn build_fill(brushes: &[Brush], alive: &[bool], seeds: &[V3], s: f64
     build_fill_ex(brushes, alive, seeds, &[], s, false)
 }
 
+static POCKET_FILTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Turn the sealed-pocket filter on (default) or off. Off restores the old behaviour: every sealed pocket
+/// with a light, prop or cubemap in it counts as playable air, however small.
+pub fn set_pocket_filter(on: bool) {
+    POCKET_FILTER.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Smallest cube (side, units) a sealed pocket must be able to hold before it is trusted as playable.
 /// Lamp housings, wall cavities and slivers between walls are all smaller than this; real rooms, closets
 /// with a door and crawl tunnels that connect to the map are not affected (they are reached by the primary
@@ -297,6 +305,37 @@ fn pocket_fits_cube(cells: &[C3], k: i32) -> bool {
         }
     }
     true
+}
+
+/// A pocket too small to hold a player can still be a visible, open space: a cell behind a cage or a grate
+/// is sealed at the coarse voxel size (the bars are a voxel apart) but leaks at 4u. Re-run the fill from the
+/// pocket over just the brushes around it at 4u: if it escapes, the pocket is open to the room next to it
+/// and must be kept. A lamp housing or wall cavity is sealed at every size and stays rejected. Brushes
+/// longer than 1024u are left out of the local fill, which can only make a pocket look more open.
+fn pocket_leaks_when_finer(brushes: &[Brush], alive: &[bool], seed: V3, cells: &[C3], grid: &Grid, open: bool) -> bool {
+    let (mut lo, mut hi) = (v3(f64::MAX, f64::MAX, f64::MAX), v3(f64::MIN, f64::MIN, f64::MIN));
+    for &c in cells {
+        let p = grid.center(c);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    let pad = 96.0 + grid.s;
+    let (lo, hi) = (lo - v3(pad, pad, pad), hi + v3(pad, pad, pad));
+    let near: Vec<bool> = brushes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            alive[i]
+                && b.geo.max.x >= lo.x && b.geo.min.x <= hi.x
+                && b.geo.max.y >= lo.y && b.geo.min.y <= hi.y
+                && b.geo.max.z >= lo.z && b.geo.min.z <= hi.z
+                && (b.geo.max.x - b.geo.min.x).max(b.geo.max.y - b.geo.min.y).max(b.geo.max.z - b.geo.min.z) <= 1024.0
+        })
+        .collect();
+    match build_fill_ex(brushes, &near, &[seed], &[], 4.0, open) {
+        Err(e) => e.contains("not sealed"),
+        Ok(_) => false,
+    }
 }
 
 /// Pocket flood for one extra seed. `Ok` = a sealed pocket (all its cells), `Err` = it escaped the map
@@ -438,7 +477,11 @@ pub(crate) fn build_fill_ex(
             continue;
         }
         match flood_pocket(&grid, &solid, n) {
-            Ok(cells) if !pocket_fits_cube(&cells, (POCKET_MIN_SIDE / s).ceil() as i32) => {
+            Ok(cells)
+                if POCKET_FILTER.load(std::sync::atomic::Ordering::Relaxed)
+                    && !pocket_fits_cube(&cells, (POCKET_MIN_SIDE / s).ceil() as i32)
+                    && !pocket_leaks_when_finer(brushes, alive, grid.center(n), &cells, &grid, open_see_through) =>
+            {
                 // a hollow too small for a player (lamp housing, wall cavity, sliver): not playable air,
                 // so the culler treats it like any other sealed void
                 rejected_n += 1;
@@ -700,9 +743,18 @@ pub(crate) fn face_hidden(fill: &Fill, index: &Index, brushes: &[Brush], alive: 
         if index.covered(brushes, alive, q, bi) {
             continue;
         }
-        let c = g.cell_of(q);
-        if !g.interior(c) || fill.solid.get(c) || fill.air.get(c) {
+        // a cell outside the grid is void: the fill sealed, so no air can be out there
+        let mut c = g.cell_of(q);
+        if fill.air.get(c) {
             return false;
+        }
+        if fill.solid.get(c) {
+            // the voxel right at the face is marked solid by the brush itself (conservative rasterisation),
+            // which says nothing about what the face looks at: look one and a half voxels further out
+            c = g.cell_of(p + pl.n * (g.s * 1.5 + 0.5));
+            if fill.solid.get(c) || fill.air.get(c) {
+                return false;
+            }
         }
         for dz in -reach..=reach {
             for dy in -reach..=reach {
@@ -1186,5 +1238,30 @@ mod tests_robust {
         let east = solid(13, [512., -32., 0.], [544., 200., 512.], "dev/w") + &solid(16, [512., 300., 0.], [544., 544., 512.], "dev/w");
         let mut v = room_with(&east, "", "");
         assert!(cull_faces(&mut v, 4.0).is_err());
+    }
+
+    /// A cell like the ones in a cage wall: solid on five sides, the sixth is two bars with a slit between them.
+    /// A slit of 8u is sealed at voxel 8 (the pocket test then sees a sealed hollow) but open at 4u.
+    fn caged_cell(id: u32, c: [f64; 3], side: f64, gap: f64) -> String {
+        let (h, t) = (side / 2.0, 16.0);
+        let (lo, hi) = ([c[0] - h, c[1] - h, c[2] - h], [c[0] + h, c[1] + h, c[2] + h]);
+        let mut s = solid(id, [lo[0] - t, lo[1] - t, lo[2] - t], [hi[0] + t, hi[1] + t, lo[2]], "dev/rock")
+            + &solid(id + 1, [lo[0] - t, lo[1] - t, hi[2]], [hi[0] + t, hi[1] + t, hi[2] + t], "dev/rock")
+            + &solid(id + 2, [lo[0] - t, lo[1] - t, lo[2]], [lo[0], hi[1] + t, hi[2]], "dev/rock")
+            + &solid(id + 3, [hi[0], lo[1] - t, lo[2]], [hi[0] + t, hi[1] + t, hi[2]], "dev/rock")
+            + &solid(id + 4, [lo[0], hi[1], lo[2]], [hi[0], hi[1] + t, hi[2]], "dev/rock");
+        // the sixth side: two bars with a slit of `gap` units between them
+        s += &solid(id + 10, [lo[0], lo[1] - t, lo[2]], [c[0] - gap / 2.0, lo[1], hi[2]], "dev/metal_slats");
+        s += &solid(id + 11, [c[0] + gap / 2.0, lo[1] - t, lo[2]], [hi[0], lo[1], hi[2]], "dev/metal_slats");
+        s
+    }
+
+    #[test]
+    fn a_small_cell_behind_bars_is_kept_but_a_sealed_lamp_housing_is_not() {
+        let lit = "entity\n{\n\"id\" \"9\"\n\"classname\" \"light\"\n\"origin\" \"232 232 232\"\n}\n";
+        let (acc, rej) = pockets(&room(&caged_cell(200, [232., 232., 232.], 64.0, 8.0), lit));
+        assert_eq!((acc, rej), (1, 0), "a cell whose bars leak at 4u is open to the room and must stay playable");
+        let (acc, rej) = pockets(&room(&hollow(200, [232., 232., 232.], 64.0), lit));
+        assert_eq!((acc, rej), (0, 1), "the same cell with a solid front is a lamp housing");
     }
 }
