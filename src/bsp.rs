@@ -13,7 +13,7 @@ fn u32le(b: &[u8], o: usize) -> usize {
 }
 
 pub struct Bsp {
-    /// VBSP version from the header (19 = Half-Life 2 era / Portal, 20 = Orange Box, 21 = CS:GO, Portal 2, L4D2).
+    /// VBSP version from the header (17-18 = pre-release HL2, 19 = Half-Life 2 / CS:S era / Portal, 20 = Orange Box on: TF2, EP2, L4D, Alien Swarm, late CS:S / DoD:S, 21 = CS:GO, Portal 2, L4D2).
     pub version: i32,
     /// How the lump directory is laid out (see [`Layout`]).
     pub layout: Layout,

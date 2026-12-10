@@ -24,6 +24,18 @@ pub enum GameId {
     Portal,
     Portal2,
     L4d2,
+    L4d,
+    Hl2,
+    Episode1,
+    Episode2,
+    LostCoast,
+    Hl2dm,
+    Hls,
+    Hldms,
+    Css,
+    Dods,
+    Tf2,
+    Swarm,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,7 +83,7 @@ pub const GAMES: &[GameDef] = &[
         key: "l4d2",
         name: "Left 4 Dead 2",
         app_id: 550,
-        aliases: &["lfd2", "left4dead2", "left4dead"],
+        aliases: &["lfd2", "left4dead2"],
         install_dirs: &["Left 4 Dead 2"],
         game_dir: "left4dead2",
         // From Left 4 Dead 2's own gameinfo.txt: update, dlc3..dlc1, the game folder, hl2.
@@ -95,6 +107,183 @@ pub const GAMES: &[GameDef] = &[
                    platform |all_source_engine_paths|platform/platform_misc.vpk\n\
                    game |all_source_engine_paths|portal\n\
                    game |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::L4d,
+        key: "l4d",
+        name: "Left 4 Dead",
+        app_id: 500,
+        aliases: &["left4dead1", "lfd1"],
+        install_dirs: &["Left 4 Dead"],
+        game_dir: "left4dead",
+        fallback: "game update\ngame |gameinfo_path|.\ngame hl2",
+    },
+    GameDef {
+        id: GameId::Hl2,
+        key: "hl2",
+        name: "Half-Life 2",
+        app_id: 220,
+        aliases: &["halflife2", "hl2sp"],
+        install_dirs: &["Half-Life 2"],
+        game_dir: "hl2",
+        fallback: "game |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_textures.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_misc.vpk\n\
+                   game |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::Episode1,
+        key: "episodic",
+        name: "Half-Life 2: Episode One",
+        app_id: 380,
+        aliases: &["ep1", "episode1", "halflife2episodeone"],
+        install_dirs: &["Half-Life 2"],
+        game_dir: "episodic",
+        fallback: "game |all_source_engine_paths|episodic/ep1_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_textures.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_misc.vpk\n\
+                   game |all_source_engine_paths|episodic\n\
+                   game |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::Episode2,
+        key: "ep2",
+        name: "Half-Life 2: Episode Two",
+        app_id: 420,
+        aliases: &["episode2", "halflife2episodetwo"],
+        install_dirs: &["Half-Life 2"],
+        game_dir: "ep2",
+        fallback: "game |all_source_engine_paths|ep2/ep2_pak.vpk\n\
+                   game |all_source_engine_paths|episodic/ep1_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_textures.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_misc.vpk\n\
+                   game |all_source_engine_paths|ep2\n\
+                   game |all_source_engine_paths|episodic\n\
+                   game |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::LostCoast,
+        key: "lostcoast",
+        name: "Half-Life 2: Lost Coast",
+        app_id: 340,
+        aliases: &["lc", "halflife2lostcoast"],
+        install_dirs: &["Half-Life 2"],
+        game_dir: "lostcoast",
+        fallback: "game |all_source_engine_paths|lostcoast/lostcoast_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_textures.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_misc.vpk\n\
+                   game |all_source_engine_paths|lostcoast\n\
+                   game |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::Hl2dm,
+        key: "hl2mp",
+        name: "Half-Life 2: Deathmatch",
+        app_id: 320,
+        aliases: &["hl2dm", "halflife2deathmatch"],
+        install_dirs: &["Half-Life 2 Deathmatch"],
+        game_dir: "hl2mp",
+        fallback: "game |all_source_engine_paths|hl2mp/hl2mp_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_textures.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_misc.vpk\n\
+                   game |all_source_engine_paths|hl2mp\n\
+                   game |all_source_engine_paths|hl2",
+    },
+    // Half-Life: Source and Half-Life Deathmatch: Source ship their content next to Half-Life 2 on current Steam
+    // builds; an install is only used when its gameinfo.txt is really there.
+    GameDef {
+        id: GameId::Hls,
+        key: "hl1",
+        name: "Half-Life: Source",
+        app_id: 280,
+        aliases: &["hls", "halflifesource", "halflife1source"],
+        install_dirs: &["Half-Life 1 Source", "Half-Life Source", "Half-Life 2"],
+        game_dir: "hl1",
+        fallback: "game |all_source_engine_paths|hl1\ngame |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::Hldms,
+        key: "hl1mp",
+        name: "Half-Life Deathmatch: Source",
+        app_id: 360,
+        aliases: &["hldms", "hldmsource", "halflifedeathmatchsource"],
+        install_dirs: &["Half-Life 1 Source Deathmatch", "Half-Life Deathmatch Source", "Half-Life 2"],
+        game_dir: "hl1mp",
+        fallback: "game |all_source_engine_paths|hl1mp\ngame |all_source_engine_paths|hl1\ngame |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::Css,
+        key: "cstrike",
+        name: "Counter-Strike: Source",
+        app_id: 240,
+        aliases: &["css", "counterstrikesource"],
+        install_dirs: &["Counter-Strike Source"],
+        game_dir: "cstrike",
+        fallback: "game |all_source_engine_paths|cstrike/cstrike_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_textures.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_misc.vpk\n\
+                   game |all_source_engine_paths|cstrike\n\
+                   game |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::Dods,
+        key: "dod",
+        name: "Day of Defeat: Source",
+        app_id: 300,
+        aliases: &["dods", "dayofdefeatsource"],
+        install_dirs: &["Day of Defeat Source"],
+        game_dir: "dod",
+        fallback: "game |all_source_engine_paths|dod/dod_pak.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_textures.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_misc.vpk\n\
+                   game |all_source_engine_paths|dod\n\
+                   game |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::Tf2,
+        key: "tf",
+        name: "Team Fortress 2",
+        app_id: 440,
+        aliases: &["tf2", "teamfortress2"],
+        install_dirs: &["Team Fortress 2"],
+        game_dir: "tf",
+        fallback: "game |all_source_engine_paths|tf/tf2_textures.vpk\n\
+                   game |all_source_engine_paths|tf/tf2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|tf/tf2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|tf/tf2_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_textures.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_vo_english.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_sound_misc.vpk\n\
+                   game |all_source_engine_paths|hl2/hl2_misc.vpk\n\
+                   game |all_source_engine_paths|tf\n\
+                   game |all_source_engine_paths|hl2",
+    },
+    GameDef {
+        id: GameId::Swarm,
+        key: "swarm",
+        name: "Alien Swarm",
+        app_id: 630,
+        aliases: &["as", "alienswarm"],
+        install_dirs: &["Alien Swarm"],
+        game_dir: "swarm",
+        fallback: "game |gameinfo_path|.\ngame |all_source_engine_paths|platform",
     },
 ];
 
@@ -384,14 +573,13 @@ pub fn find_install(def: &GameDef, roots: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Every supported game found in the Steam libraries `roots`, in the default search order: CS:GO (given by the
-/// caller, who knows where it is), Portal 2, Left 4 Dead 2, Portal.
+/// caller, who knows where it is), then every other game of `GAMES` in table order.
 pub fn detect_in(roots: &[PathBuf], csgo: Option<&Path>) -> Vec<InstalledGame> {
     let mut v = vec![];
     if let Some(d) = csgo {
         v.push(InstalledGame::csgo(d));
     }
-    for id in [GameId::Portal2, GameId::L4d2, GameId::Portal] {
-        let d = def(id);
+    for d in GAMES.iter().filter(|d| d.id != GameId::Csgo) {
         if let Some(root) = find_install(d, roots) {
             v.push(InstalledGame::from_install(d, &root));
         }
@@ -442,24 +630,60 @@ const PORTAL_ENTITIES: &[&str] = &[
 ];
 const CSGO_ENTITIES: &[&str] = &["info_player_terrorist", "info_player_counterterrorist", "func_buyzone", "func_bomb_target", "hostage_entity"];
 
+/// Entities that only Left 4 Dead 2 has (the first game has no melee weapons, chainsaw, gas cans, ...).
+const L4D2_ONLY_ENTITIES: &[&str] = &[
+    "weapon_melee_spawn", "weapon_chainsaw_spawn", "weapon_gascan_spawn", "weapon_adrenaline_spawn", "weapon_defibrillator_spawn",
+    "weapon_vomitjar_spawn", "weapon_upgradepack_incendiary_spawn", "weapon_upgradepack_explosive_spawn", "weapon_propanetank_spawn",
+    "weapon_oxygentank_spawn", "weapon_fireworkcrate_spawn", "weapon_gnome_spawn", "weapon_cola_bottles_spawn", "info_gamemode",
+];
+const TF2_ENTITIES: &[&str] = &[
+    "tf_gamerules", "info_player_teamspawn", "team_control_point", "team_control_point_master", "team_round_timer", "item_teamflag",
+    "func_respawnroom", "tf_logic_arena", "tf_logic_koth", "tf_logic_multiple_escort", "item_ammopack_small", "item_healthkit_small",
+];
+const DOD_ENTITIES: &[&str] = &["info_doddetect", "dod_control_point", "dod_control_point_master", "dod_capture_area", "dod_bomb_target", "info_player_allies", "info_player_axis"];
+const HL2DM_ENTITIES: &[&str] = &["info_player_rebel", "info_player_combine"];
+const EP2_ENTITIES: &[&str] = &["npc_hunter", "npc_antlion_grub", "npc_magnusson"];
+const HL2_ENTITIES: &[&str] = &["npc_combine_s", "npc_citizen", "npc_manhack", "npc_metropolice", "npc_zombie", "npc_headcrab"];
+
 /// Best guess at the game a map was made for, from its header and entities. Only a hint for search order: a wrong
 /// guess costs nothing but which game's version of a shared material wins. `None` when nothing gives it away.
 ///
-/// * a Left 4 Dead 2 style lump directory, or Left 4 Dead entities -> Left 4 Dead 2
+/// * a Left 4 Dead 2 style lump directory, version 21 or an L4D2-only entity -> Left 4 Dead 2; other survivor /
+///   infected entities -> Left 4 Dead
 /// * Portal 2 only entities (lasers, tractor beams, co-op spawns) -> Portal 2
 /// * portal gun / portal entities: Portal on a BSP version 20 or older (Portal is 19), else Portal 2 (21)
-/// * buy zones, bomb targets, T / CT spawns -> CS:GO
+/// * `tf_*` / control point entities -> Team Fortress 2; `dod_*` entities -> Day of Defeat: Source
+/// * `asw_*` entities -> Alien Swarm; rebel / combine spawns -> Half-Life 2: Deathmatch
+/// * buy zones, bomb targets, T / CT spawns -> CS:GO on BSP version 21, Counter-Strike: Source below it
+/// * Episode Two NPCs -> Episode Two; other Half-Life 2 NPCs -> Half-Life 2
+///
+/// Half-Life: Source, Lost Coast and Episode One share their entities with Half-Life 2 and are not guessed; they
+/// are still installed-game detected and can be forced with `--game`.
 pub fn guess(version: i32, layout: crate::bsp::Layout, entities: &str) -> Option<GameId> {
     let c = classnames(entities);
     let has = |list: &[&str]| list.iter().any(|n| c.contains(*n));
-    if layout == crate::bsp::Layout::L4d2 || has(L4D_ENTITIES) {
+    if layout == crate::bsp::Layout::L4d2 || has(L4D2_ONLY_ENTITIES) {
         Some(GameId::L4d2)
+    } else if has(L4D_ENTITIES) {
+        Some(if version >= 21 { GameId::L4d2 } else { GameId::L4d })
     } else if has(PORTAL2_ONLY_ENTITIES) {
         Some(GameId::Portal2)
     } else if has(PORTAL_ENTITIES) {
         Some(if version <= 20 { GameId::Portal } else { GameId::Portal2 })
+    } else if has(TF2_ENTITIES) || c.iter().any(|n| n.starts_with("tf_")) {
+        Some(GameId::Tf2)
+    } else if has(DOD_ENTITIES) {
+        Some(GameId::Dods)
+    } else if c.iter().any(|n| n.starts_with("asw_")) {
+        Some(GameId::Swarm)
+    } else if has(HL2DM_ENTITIES) {
+        Some(GameId::Hl2dm)
     } else if has(CSGO_ENTITIES) {
-        Some(GameId::Csgo)
+        Some(if version >= 21 { GameId::Csgo } else { GameId::Css })
+    } else if has(EP2_ENTITIES) {
+        Some(GameId::Episode2)
+    } else if has(HL2_ENTITIES) {
+        Some(GameId::Hl2)
     } else {
         None
     }
@@ -548,6 +772,12 @@ mod tests {
         assert_eq!(by_key("LFD 2").map(|g| g.id), Some(GameId::L4d2));
         assert_eq!(by_key("left-4-dead-2").map(|g| g.id), Some(GameId::L4d2));
         assert_eq!(by_key("CS:GO").map(|g| g.id), Some(GameId::Csgo));
+        assert_eq!(by_key("TF2").map(|g| g.id), Some(GameId::Tf2));
+        assert_eq!(by_key("Counter-Strike: Source").map(|g| g.id), Some(GameId::Css));
+        assert_eq!(by_key("cs:go").map(|g| g.id), Some(GameId::Csgo));
+        assert_eq!(by_key("hl2dm").map(|g| g.id), Some(GameId::Hl2dm));
+        assert_eq!(by_key("ep2").map(|g| g.id), Some(GameId::Episode2));
+        assert_eq!(by_key("half-life 2").map(|g| g.id), Some(GameId::Hl2));
         assert_eq!(by_key("half-life"), None);
         assert_eq!(by_key(""), None);
     }
@@ -619,6 +849,42 @@ mod tests {
     }
 
     #[test]
+    fn every_game_has_a_unique_key_and_alias() {
+        let mut seen = HashSet::new();
+        for g in GAMES {
+            assert!(seen.insert(squash(g.key)), "duplicate key {}", g.key);
+            for a in g.aliases.iter().filter(|a| squash(a) != squash(g.key)) {
+                assert!(seen.insert(squash(a)), "duplicate alias {a}");
+            }
+            assert_eq!(def(g.id).key, g.key);
+            assert_eq!(by_key(g.key).map(|x| x.id), Some(g.id));
+            assert_eq!(by_key(g.name).map(|x| x.id), Some(g.id), "{}", g.name);
+        }
+    }
+
+    #[test]
+    fn hl2_family_and_source_sdk_games_are_found() {
+        let lib = tmp("family");
+        let hl2 = p(&lib, "steamapps/common/Half-Life 2");
+        for d in ["hl2", "episodic", "ep2", "lostcoast"] {
+            fs::create_dir_all(hl2.join(d)).unwrap();
+            fs::write(hl2.join(d).join("gameinfo.txt"), "\"GameInfo\" { }").unwrap();
+        }
+        crate::vpk::write_test_vpk(&hl2.join("hl2"), "hl2_textures", &[("materials/concrete/hl2_wall.vmt", b"hl2 tex")]);
+        for (dir, game) in [("Team Fortress 2", "tf"), ("Counter-Strike Source", "cstrike"), ("Day of Defeat Source", "dod"), ("Left 4 Dead", "left4dead"), ("Alien Swarm", "swarm"), ("Half-Life 2 Deathmatch", "hl2mp")] {
+            let r = p(&lib, &format!("steamapps/common/{dir}"));
+            fs::create_dir_all(r.join(game)).unwrap();
+            fs::write(r.join(game).join("gameinfo.txt"), "").unwrap();
+        }
+        let keys: Vec<&str> = detect_in(&[lib.clone()], None).iter().map(|g| g.def.key).collect();
+        for want in ["hl2", "episodic", "ep2", "lostcoast", "tf", "cstrike", "dod", "l4d", "swarm", "hl2mp"] {
+            assert!(keys.contains(&want), "{want} missing from {keys:?}");
+        }
+        assert!(!keys.contains(&"portal2") && !keys.contains(&"hl1"), "{keys:?}");
+        let _ = fs::remove_dir_all(&lib);
+    }
+
+    #[test]
     fn nothing_installed_means_nothing_found() {
         let lib = tmp("empty");
         assert!(detect_in(&[lib.clone()], None).is_empty());
@@ -651,12 +917,22 @@ mod tests {
         use crate::bsp::Layout::*;
         let ents = |classes: &[&str]| classes.iter().map(|c| format!("{{\n\"classname\" \"{c}\"\n}}\n")).collect::<String>();
         assert_eq!(guess(21, L4d2, &ents(&["worldspawn"])), Some(GameId::L4d2), "the L4D2 lump directory alone is enough");
-        assert_eq!(guess(20, Standard, &ents(&["info_survivor_position", "func_brush"])), Some(GameId::L4d2));
+        assert_eq!(guess(20, Standard, &ents(&["info_survivor_position", "func_brush"])), Some(GameId::L4d));
+        assert_eq!(guess(21, Standard, &ents(&["info_survivor_position"])), Some(GameId::L4d2));
+        assert_eq!(guess(20, Standard, &ents(&["info_survivor_position", "weapon_melee_spawn"])), Some(GameId::L4d2));
         assert_eq!(guess(21, Standard, &ents(&["info_player_start", "env_portal_laser"])), Some(GameId::Portal2));
         assert_eq!(guess(21, Standard, &ents(&["info_coop_spawn"])), Some(GameId::Portal2));
         assert_eq!(guess(19, Standard, &ents(&["info_player_start", "prop_portal", "weapon_portalgun"])), Some(GameId::Portal));
         assert_eq!(guess(21, Standard, &ents(&["info_player_start", "prop_portal"])), Some(GameId::Portal2));
         assert_eq!(guess(21, Standard, &ents(&["info_player_terrorist", "func_buyzone"])), Some(GameId::Csgo));
+        assert_eq!(guess(20, Standard, &ents(&["info_player_terrorist", "func_buyzone"])), Some(GameId::Css));
+        assert_eq!(guess(20, Standard, &ents(&["info_player_teamspawn", "team_control_point"])), Some(GameId::Tf2));
+        assert_eq!(guess(20, Standard, &ents(&["tf_logic_arena"])), Some(GameId::Tf2));
+        assert_eq!(guess(20, Standard, &ents(&["dod_control_point_master"])), Some(GameId::Dods));
+        assert_eq!(guess(20, Standard, &ents(&["asw_spawner"])), Some(GameId::Swarm));
+        assert_eq!(guess(19, Standard, &ents(&["info_player_rebel", "info_player_combine"])), Some(GameId::Hl2dm));
+        assert_eq!(guess(20, Standard, &ents(&["npc_hunter"])), Some(GameId::Episode2));
+        assert_eq!(guess(19, Standard, &ents(&["npc_combine_s"])), Some(GameId::Hl2));
         assert_eq!(guess(21, Standard, &ents(&["info_player_start", "func_door"])), None);
         assert_eq!(guess(21, Standard, ""), None);
     }
