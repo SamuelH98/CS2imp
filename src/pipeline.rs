@@ -435,6 +435,35 @@ fn organize_prefabs(say: &Reporter, a: &ImportArgs, addon_content: &Path) {
     organize_prefabs_with(say, a.tidy, a.prefab_routes.as_deref(), &a.map, a.dry_run, addon_content);
 }
 
+/// Post-import: put cs2imp's probe boxes and names into the importer's prefab files and drop the importer's own
+/// default cubemap (see `probefix.rs`). Never fails the conversion; originals are kept as `*.cs2imp_bak`.
+fn fix_after_import(say: &Reporter, map: &str, dry_run: bool, addon_content: &Path, probes: &[crate::probefix::ProbeSpec], hints: &[crate::probefix::NameHint]) {
+    if probes.is_empty() && hints.is_empty() {
+        return;
+    }
+    let dir = crate::prefabs::prefab_dir(addon_content, map);
+    if !dir.is_dir() {
+        say.line(format!("  import fix-up skipped: {} does not exist (did the importer write prefabs?)", dir.display()));
+        return;
+    }
+    match crate::probefix::run(&dir, map, probes, hints, dry_run) {
+        Ok(fx) => {
+            say.line(format!(
+                "  import fix-up: {} of {} probes found ({} updated), {} entity names restored, {} default cubemap/probe entities removed",
+                fx.matched,
+                probes.len(),
+                fx.patched,
+                fx.renamed,
+                fx.removed
+            ));
+            for l in &fx.log {
+                say.line(format!("    {l}"));
+            }
+        }
+        Err(e) => say.line(format!("  import fix-up skipped, nothing changed: {e}")),
+    }
+}
+
 fn organize_prefabs_with(say: &Reporter, tidy: crate::prefabs::Tidy, routes_file: Option<&Path>, map: &str, dry_run: bool, addon_content: &Path) {
     say.line("  prefabs: moving entities between the importer's prefab files (EXPERIMENTAL: not yet opened in Hammer)");
     let text = match routes_file {
@@ -661,6 +690,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             say.line(format!("  {l}"));
         }
     }
+    let mut probe_specs: Vec<crate::probefix::ProbeSpec> = Vec::new();
     if a.probes {
         let mut popts = crate::probes::ProbeOpts::default();
         if !a.edge_fade {
@@ -669,6 +699,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         match crate::probes::plan(&vmf, &popts) {
             Ok(plan) => {
                 let n = crate::probes::insert(&mut vmf, &plan);
+                probe_specs = crate::probefix::specs(&plan);
                 fs::write(work_dir.join(format!("{}.probes.txt", a.map)), crate::probes::describe(&plan)).map_err(|e| e.to_string())?;
                 say.line(format!("  probes: added {n} env_combined_light_probe_volume entities"));
             }
@@ -696,6 +727,8 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         }
     }
     let after = report::stats(&vmf);
+    // what the importer is about to be given: names and probe boxes to put back if it drops or resets them
+    let name_hints = crate::probefix::hints_from_vmf(&vmf);
     fs::write(&vmf_path, vmf.to_text()).map_err(|e| e.to_string())?;
     if !say.is_quiet() {
         report::print_compare(&before, &after, "raw", "final");
@@ -731,6 +764,8 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         let (_said2, _staged_sky) = run_importer(&say, &cfg, &v2, &a.s1game, &sky_vmf)?;
         say.line(sky::MANUAL_STEPS);
     }
+
+    fix_after_import(&say, &a.map, a.dry_run, &addon_content, &probe_specs, &name_hints);
 
     if a.tidy.any() {
         organize_prefabs(&say, &a, &addon_content);

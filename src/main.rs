@@ -19,6 +19,7 @@ mod lighting;
 mod pipeline;
 mod particles;
 mod prefabs;
+mod probefix;
 mod probes;
 mod progress;
 mod report;

@@ -868,7 +868,7 @@ fn edge_fades(probes: &mut [Probe], min_share: f64) {
     }
 }
 
-fn f(x: f64) -> String {
+pub(crate) fn f(x: f64) -> String {
     let r = (x * 100.0).round() / 100.0;
     format!("{}", if r == 0.0 { 0.0 } else { r })
 }
@@ -881,13 +881,23 @@ fn max_id(n: &Node) -> u64 {
     m
 }
 
+/// Prefix of the `targetname` every probe cs2imp adds gets. The post-import step (`probefix.rs`) uses it to tell
+/// cs2imp's probes from the default cubemap/probe entities Valve's importer writes.
+pub const PROBE_NAME_PREFIX: &str = "cs2imp_probe_";
+
+/// `targetname` of the `i`-th probe of a plan (plan order, i.e. sorted by origin).
+pub fn probe_name(i: usize) -> String {
+    format!("{PROBE_NAME_PREFIX}{:02}", i + 1)
+}
+
 /// Append one entity per probe to the VMF. Returns how many were added.
 pub fn insert(vmf: &mut Vmf, probes: &[Probe]) -> usize {
     let mut id = vmf.roots.iter().map(max_id).max().unwrap_or(0) + 1;
-    for p in probes {
+    for (i, p) in probes.iter().enumerate() {
         let mut e = Node::new("entity");
         e.set("id", id.to_string());
         e.set("classname", "env_combined_light_probe_volume".into());
+        e.set("targetname", probe_name(i));
         e.set("origin", format!("{} {} {}", f(p.origin.x), f(p.origin.y), f(p.origin.z)));
         e.set("box_mins", format!("{} {} {}", f(p.mins.x), f(p.mins.y), f(p.mins.z)));
         e.set("box_maxs", format!("{} {} {}", f(p.maxs.x), f(p.maxs.y), f(p.maxs.z)));
@@ -1243,5 +1253,34 @@ mod tests {
         let tight = rooms_of(1, 1, 1.0, [0.0; 3], &ProbeOpts { wall_margin: 0.0, ..Default::default() });
         let (l, u) = abs(&tight[0]);
         assert!(l.x >= -16.5 && u.x <= 528.5, "{l:?} {u:?}");
+    }
+    #[test]
+    fn inserted_probes_are_named_so_the_post_import_step_can_find_them() {
+        let plan = rooms_of(2, 1, 1.0, [0.0; 3], &ProbeOpts::default());
+        assert_eq!(plan.len(), 2);
+        let mut v = map_at("", [0.0; 3], "");
+        assert_eq!(insert(&mut v, &plan), 2);
+        let names: Vec<String> = v.roots.iter().filter(|n| n.get("classname") == Some("env_combined_light_probe_volume")).filter_map(|n| n.get("targetname").map(String::from)).collect();
+        assert_eq!(names, vec!["cs2imp_probe_01".to_string(), "cs2imp_probe_02".to_string()]);
+    }
+
+    #[test]
+    fn a_tall_hall_with_platforms_of_every_height_is_covered_floor_to_ceiling_by_its_box() {
+        let (l, h) = (1024.0, 1024.0);
+        let w = solid(2, [-32., -32., -32.], [l + 32., l + 32., 0.])
+            + &solid(3, [-32., -32., h], [l + 32., l + 32., h + 32.])
+            + &solid(4, [-32., -32., 0.], [0., l + 32., h])
+            + &solid(5, [l, -32., 0.], [l + 32., l + 32., h])
+            + &solid(6, [0., -32., 0.], [l, 0., h])
+            + &solid(7, [0., l, 0.], [l, l + 32., h])
+            + &solid(8, [0., 0., 0.], [256., l, 128.])
+            + &solid(9, [256., 0., 0.], [512., l, 256.])
+            + &solid(10, [512., 0., 0.], [768., l, 384.])
+            + &solid(11, [700., 400., 0.], [800., 500., 900.]);
+        let p = plan(&map_at(&w, [900., 900., 32.], ""), &ProbeOpts::default()).unwrap();
+        assert_eq!(p.len(), 1, "{p:?}");
+        let (lo, hi) = abs(&p[0]);
+        assert!(lo.z <= 0.0 && hi.z >= h, "box must reach the floor and the ceiling: {lo:?} {hi:?}");
+        assert!(lo.x <= 0.0 && hi.x >= l && lo.y <= 0.0 && hi.y >= l, "{lo:?} {hi:?}");
     }
 }

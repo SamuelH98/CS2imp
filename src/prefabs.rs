@@ -166,7 +166,7 @@ pub struct MoveStats {
     pub skipped: Vec<String>,
 }
 
-fn world_of(d: &Doc) -> Result<usize, String> {
+pub(crate) fn world_of(d: &Doc) -> Result<usize, String> {
     let root = d.attr_el(0, "world").ok_or("no CMapWorld under the root element")?;
     if d.class_of(root) != b"CMapWorld" {
         return Err("the root's `world` is not a CMapWorld".into());
@@ -192,7 +192,7 @@ fn entity_label(d: &Doc, ent: usize) -> String {
 
 /// Parallel `map_subasset_reference_*` arrays of the prefix element.
 #[derive(Debug, Default)]
-struct Subassets {
+pub(crate) struct Subassets {
     types: Vec<Vec<u8>>,
     names: Vec<Vec<u8>>,
     counts: Vec<i32>,
@@ -209,7 +209,7 @@ fn inline_strs(a: &Attr) -> Option<Vec<Vec<u8>>> {
     }
 }
 
-fn read_subassets(d: &Doc) -> Result<Option<Subassets>, String> {
+pub(crate) fn read_subassets(d: &Doc) -> Result<Option<Subassets>, String> {
     let (t, n, c) = match (prefix_attr(d, "map_subasset_reference_types"), prefix_attr(d, "map_subasset_reference_names"), prefix_attr(d, "map_subasset_reference_counts")) {
         (Some(t), Some(n), Some(c)) => (t, n, c),
         (None, None, None) => return Ok(None),
@@ -228,7 +228,7 @@ fn read_subassets(d: &Doc) -> Result<Option<Subassets>, String> {
     Ok(Some(Subassets { types, names, counts }))
 }
 
-fn write_subassets(d: &mut Doc, s: &Subassets) {
+pub(crate) fn write_subassets(d: &mut Doc, s: &Subassets) {
     for a in d.prefix[0].iter_mut() {
         if let Name::Inline(n) = &a.name {
             match n.as_slice() {
@@ -256,7 +256,7 @@ impl Subassets {
         }
     }
     /// Take up to `n` references away; returns how many were actually there (0 when the entry does not exist).
-    fn remove(&mut self, ty: &str, name: &str, n: i32) -> i32 {
+    pub(crate) fn remove(&mut self, ty: &str, name: &str, n: i32) -> i32 {
         match self.find(ty, name) {
             Some(i) if self.counts[i] > n => {
                 self.counts[i] -= n;
@@ -341,7 +341,7 @@ fn remap_attr(a: &Attr, src: &Doc, dst: &mut Doc, new_index: &HashMap<usize, i32
     Ok(Attr { name, ty: a.ty, value })
 }
 
-fn bump_element_refs(el: &mut Element, remap: &[i32]) -> Result<(), String> {
+pub(crate) fn bump_element_refs(el: &mut Element, remap: &[i32]) -> Result<(), String> {
     for a in el.attrs.iter_mut() {
         if a.ty & !0x20 != 1 {
             continue;
