@@ -1,6 +1,6 @@
 [package]
 name = "cs2imp"
-version = "0.1.0-alpha.24"
+version = "0.1.0-alpha.25"
 edition = "2021"
 description = "Source 1 -> CS2 map import pipeline with a native window, a built-in BSP decompiler and a VMF cleanup stage"
 license = "GPL-3.0-or-later"

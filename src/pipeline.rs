@@ -863,11 +863,13 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     }
     {
         let o = crate::fixlogic::prune(&mut vmf);
-        if !o.entities_removed.is_empty() || o.connections_dropped > 0 {
+        if !o.entities_removed.is_empty() || o.connections_dropped > 0 || o.props_converted > 0 || !o.helpers_removed.is_empty() {
             say.line(format!(
-                "  I/O cleanup: removed {} entities CS2 has no class for ({}), dropped {} connections to missing or unusable targets",
+                "  I/O cleanup: removed {} entities CS2 has no class for ({}), converted {} to prop_static, removed {} helpers only they drove, dropped {} connections to missing or unusable targets",
                 o.entities_removed.len(),
                 o.entities_removed.iter().take(6).cloned().collect::<Vec<_>>().join(", "),
+                o.props_converted,
+                o.helpers_removed.len(),
                 o.connections_dropped
             ));
             for e in &o.examples {
