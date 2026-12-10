@@ -397,6 +397,9 @@ pub struct ImportArgs {
     pub s1game: PathBuf,
     /// Real Source 1 install to pull game files from (materials, models). `s1game` is what the importer gets.
     pub s1src: Option<PathBuf>,
+    /// Installed Source 1 games to pull files from, in search order (see `games.rs`). When empty, `s1src` alone is
+    /// used, which is the CS:GO-only behaviour of `cs2imp import --s1`.
+    pub games: Vec<crate::games::InstalledGame>,
     pub s1content: PathBuf,
     pub addon: String,
     pub map: String,
@@ -574,7 +577,11 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     let mut sky_map: Option<String> = None;
 
     // game files are needed early: which materials are glass / fences decides what counts as a wall
-    let (files, file_notes) = crate::assets::Files::open(a.s1src.as_deref(), bsp_pak.clone());
+    let (files, file_notes) = if a.games.is_empty() {
+        crate::assets::Files::open(a.s1src.as_deref(), bsp_pak.clone())
+    } else {
+        crate::assets::Files::open_games(&a.games, bsp_pak.clone())
+    };
     for n in file_notes {
         say.line(n);
     }
@@ -651,6 +658,9 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             want.materials.len(),
             want.models.len()
         ));
+        if sum.sources.len() > 1 || (sum.sources.len() == 1 && files.layers.len() > 1) {
+            say.line(format!("  files came from: {}", sum.sources.iter().map(|(k, n)| format!("{k} ({n})")).collect::<Vec<_>>().join(", ")));
+        }
         if !sum.missing_materials.is_empty() {
             let rp = work_dir.join(format!("{}.missing_materials.txt", a.map));
             let _ = fs::write(&rp, sum.missing_materials.join("\n") + "\n");

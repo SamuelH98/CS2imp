@@ -146,7 +146,7 @@ impl App {
     fn start(&mut self, ctx: &egui::Context) {
         let Some(bsp) = self.bsp.clone() else { return };
         *lock(&self.shared) = Shared { running: true, step: 0, of: 5, label: "Starting".into(), ..Default::default() };
-        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), trim: self.trim, probes: self.probes, air_gap_cull: self.air_gap_cull, edge_fade: self.edge_fade, tidy: self.tidy };
+        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), game: None, trim: self.trim, probes: self.probes, air_gap_cull: self.air_gap_cull, edge_fade: self.edge_fade, tidy: self.tidy };
 
         let (sh, c) = (self.shared.clone(), ctx.clone());
         let say = Reporter::with(move |e| {

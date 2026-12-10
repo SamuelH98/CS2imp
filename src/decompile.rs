@@ -1,4 +1,4 @@
-//! Native BSP -> VMF decompiler for Source 1 maps (VBSP 17-21, which covers CS:GO).
+//! Native BSP -> VMF decompiler for Source 1 maps (VBSP 17-21, which covers CS:GO, Portal, Portal 2 and Left 4 Dead 2).
 //!
 //! This replaces bspsrc, so no Java and no separate download are needed. It rebuilds what the rest of
 //! the pipeline and Valve's importer care about:
@@ -517,7 +517,7 @@ fn static_props(b: &[u8], notes: &mut Vec<String>) -> Vec<Node> {
         return out;
     }
     let count = i32_at(gl, 0).max(0) as usize;
-    let gl_ofs = i32_at(b, 8 + L_GAME * 16).max(0) as usize;
+    let gl_ofs = crate::bsp::lump_range(b, L_GAME).map(|r| r.0).unwrap_or(0);
     for i in 0..count {
         let o = 4 + i * 16;
         if o + 16 > gl.len() || i32_at(gl, o) != GAMELUMP_SPRP {

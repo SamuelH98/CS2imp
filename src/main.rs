@@ -8,6 +8,7 @@ mod clean;
 mod decompile;
 mod dmx;
 mod fixmat;
+mod games;
 mod geom;
 #[cfg(feature = "gui")]
 mod gui;
@@ -48,14 +49,21 @@ USAGE:
   cs2imp import --cs2 <CS2 install dir (has game/ and content/)> --s1 <source1 game dir>
                 --s1-content <source1 content dir, no spaces> (--vmf <file> | --bsp <file>)
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
+                [--game auto|csgo|portal2|l4d2|portal]   (also read files from the installed Source 1 games)
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
                 [--no-sky] [--no-lighting] [--no-probes] [--no-edge-fade] [--keep-air-gaps] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
                 [--tidy-prefabs | --move-sound-to-audio-prefab | --organize-prefabs] [--tidy-dust] [--prefab-routes routes.txt]
   cs2imp prefabs <maps/prefabs/<map> dir> --map <map> [--extended] [--prefab-routes routes.txt] [--dry-run] [--restore]
                                   move entities between the importer's per-map prefab .vmap files (backs up first; EXPERIMENTAL)
   cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
-  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--no-trim] [--no-tidy-prefabs] [--tidy-dust]
+  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--game GAME] [--no-trim] [--no-tidy-prefabs] [--tidy-dust]
                                   the same one-step conversion, from the command line (prefabs are tidied unless --no-tidy-prefabs)
+                                  Materials, models and sounds are read from every installed Source 1 game (CS:GO, Portal 2,
+                                  Left 4 Dead 2, Portal); the map's own game is searched first. GAME = auto (default; guessed
+                                  from the map) | csgo | portal2 | l4d2 | portal
+  cs2imp games [--steam <Steam or library folder>]
+                                  list the Source 1 games found on this PC and the folders and packs cs2imp reads from each
+                                  (CS2IMP_STEAM=<folder> does the same for convert, if Steam is not in its default place)
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
              [--width 4096] [--yaw 0] [--hdr] [--no-cross]
@@ -82,7 +90,7 @@ struct Args {
 }
 
 const VALUED: &[&str] = &[
-    "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content",
+    "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content", "game", "steam",
     "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "rooms", "max-room-size", "margin", "wall-margin", "merge-threshold", "fade-overlap", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
 ];
 
@@ -350,10 +358,24 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
     });
     let addon = a.val.get("addon").cloned().unwrap_or_else(|| map.clone());
+    // `--game` opts in to reading files from the installed Source 1 games (CS:GO, Portal, Portal 2, Left 4 Dead 2);
+    // without it `import` uses only the --s1 folder, as before.
+    let reporter = progress::Reporter::console();
+    let games = match a.val.get("game") {
+        Some(g) => {
+            let parsed = match &input {
+                pipeline::Input::Bsp(p) => fs::read(p).ok().and_then(|b| bsp::parse(&b).ok()),
+                pipeline::Input::Vmf(_) => None,
+            };
+            job::game_layers(Some(g), &None, parsed.as_ref(), &reporter)?
+        }
+        None => vec![],
+    };
     pipeline::run_import(pipeline::ImportArgs {
         cs2game: PathBuf::from(req("cs2")?),
         s1game: PathBuf::from(req("s1")?),
         s1src: None,
+        games,
         s1content: PathBuf::from(req("s1-content")?),
         addon,
         map,
@@ -376,7 +398,7 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         dry_run: a.sw.contains("dry-run"),
         no_import: a.sw.contains("no-import"),
         sun_scale: a.val.get("sun-scale").and_then(|x| x.parse().ok()).unwrap_or(0.01),
-        say: progress::Reporter::console(),
+        say: reporter,
     })
 }
 
@@ -427,6 +449,7 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             name: a.val.get("name").cloned().unwrap_or(stem),
             cs2: a.val.get("cs2").map(PathBuf::from),
             s1: a.val.get("s1").map(PathBuf::from),
+            game: a.val.get("game").cloned(),
             trim: !a.sw.contains("no-trim"),
             probes: !a.sw.contains("no-probes"),
             air_gap_cull: !a.sw.contains("keep-air-gaps"),
@@ -441,6 +464,39 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
         if out.imported { "Done. CS2 addon project" } else { "Done. Prepared map (Valve's importer was not available)" },
         out.addon_dir.display()
     );
+    Ok(())
+}
+
+/// `cs2imp games`: what was found, and exactly what will be read from it.
+fn cmd_games(a: &Args) -> Result<(), String> {
+    if let Some(d) = a.val.get("steam") {
+        std::env::set_var("CS2IMP_STEAM", d);
+    }
+    let mut shown: Vec<PathBuf> = vec![];
+    println!("Steam folders searched:");
+    for r in job::steam_roots() {
+        if shown.contains(&r) {
+            continue;
+        }
+        println!("  {}{}", r.display(), if r.join("steamapps").is_dir() { "" } else { "  (no steamapps folder)" });
+        shown.push(r);
+    }
+    let found = job::detect().games;
+    println!();
+    for g in &found {
+        for l in g.describe() {
+            println!("{l}");
+        }
+        println!();
+    }
+    for d in games::GAMES {
+        if !found.iter().any(|g| g.def.id == d.id) {
+            println!("{}: not found", d.name);
+        }
+    }
+    if found.is_empty() {
+        println!("\nNo supported game found. If Steam is installed somewhere else, pass --steam <folder> (or set CS2IMP_STEAM).");
+    }
     Ok(())
 }
 
@@ -512,6 +568,7 @@ fn main() -> ExitCode {
         Some("sky") => cmd_sky(&a),
         Some("gui") => launch_gui(),
         Some("convert") => cmd_convert(&a),
+        Some("games") => cmd_games(&a),
         Some("prefabs") => cmd_prefabs(&a),
         Some("decompile") => cmd_decompile(&a),
         Some("lighting") => cmd_lighting(&a),

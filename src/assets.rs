@@ -11,20 +11,45 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Everything a file can come from, in priority order: the map's embedded files, loose folders, packs.
-pub struct Files {
-    pub pak: HashMap<String, Vec<u8>>,
+/// What `Files::read_from` reports for a file that came out of the map's own embedded pakfile.
+pub const FROM_MAP: &str = "the map";
+
+/// One game's files: its loose folders first, then its packs (each in the order the game searches them).
+pub struct Layer {
+    /// What to call this source in logs ("Portal 2", ...).
+    pub label: String,
     pub dirs: Vec<PathBuf>,
     pub vpks: Vec<Vpk>,
 }
 
+/// Everything a file can come from, in priority order: the map's embedded files, then each game layer in turn
+/// (so the game a map was made for is searched completely before any other installed game is).
+pub struct Files {
+    pub pak: HashMap<String, Vec<u8>>,
+    pub layers: Vec<Layer>,
+}
+
+fn open_pack(p: &Path, notes: &mut Vec<String>) -> Option<Vpk> {
+    match Vpk::open(p) {
+        Ok(v) => {
+            notes.push(format!("  read {} ({} files)", p.display(), v.len()));
+            Some(v)
+        }
+        Err(e) => {
+            notes.push(format!("  warning: {}: {e}. Verify the game's files in Steam.", p.display()));
+            None
+        }
+    }
+}
+
 impl Files {
-    /// `game_dir` is the Source 1 game folder (the one with `gameinfo.txt` and `pak01_dir.vpk`).
+    /// `game_dir` is the Source 1 game folder (the one with `gameinfo.txt` and `pak01_dir.vpk`). Every `*_dir.vpk`
+    /// in it is read.
     pub fn open(game_dir: Option<&Path>, pak: HashMap<String, Vec<u8>>) -> (Files, Vec<String>) {
         let mut notes = vec![];
-        let mut f = Files { pak, dirs: vec![], vpks: vec![] };
+        let mut f = Files { pak, layers: vec![] };
         if let Some(d) = game_dir {
-            f.dirs.push(d.to_path_buf());
+            let mut layer = Layer { label: "Source 1 game files".into(), dirs: vec![d.to_path_buf()], vpks: vec![] };
             if let Ok(rd) = fs::read_dir(d) {
                 let mut packs: Vec<PathBuf> = rd
                     .flatten()
@@ -33,39 +58,66 @@ impl Files {
                     .collect();
                 packs.sort();
                 for p in packs {
-                    match Vpk::open(&p) {
-                        Ok(v) => {
-                            notes.push(format!("  read {} ({} files)", p.display(), v.len()));
-                            f.vpks.push(v);
-                        }
-                        Err(e) => notes.push(format!("  warning: {}: {e}. Verify the game's files in Steam.", p.display())),
+                    if let Some(v) = open_pack(&p, &mut notes) {
+                        layer.vpks.push(v);
                     }
                 }
             }
-            if f.vpks.is_empty() {
+            if layer.vpks.is_empty() {
                 notes.push(format!("  warning: no readable *_dir.vpk in {}; only loose files and the map's embedded files are available", d.display()));
             }
+            f.layers.push(layer);
         }
         (f, notes)
     }
 
-    pub fn read(&self, rel: &str) -> Option<Vec<u8>> {
+    /// The installed games' files, one layer per game, in the order given (see `games::ordered`).
+    pub fn open_games(games: &[crate::games::InstalledGame], pak: HashMap<String, Vec<u8>>) -> (Files, Vec<String>) {
+        let mut notes = vec![];
+        let mut f = Files { pak, layers: vec![] };
+        for g in games {
+            notes.push(format!("  {}: {}", g.def.name, g.root.display()));
+            let mut layer = Layer { label: g.def.name.to_string(), dirs: g.dirs.clone(), vpks: vec![] };
+            for p in &g.packs {
+                if let Some(v) = open_pack(p, &mut notes) {
+                    layer.vpks.push(v);
+                }
+            }
+            if layer.vpks.is_empty() {
+                notes.push(format!("  warning: no readable pack for {} in {}; only its loose files are available", g.def.name, g.root.display()));
+            }
+            f.layers.push(layer);
+        }
+        (f, notes)
+    }
+
+    /// The file and where it came from: [`FROM_MAP`] for the map's embedded files, else the game layer's label.
+    pub fn read_from(&self, rel: &str) -> Option<(Vec<u8>, &str)> {
         let rel = rel.replace('\\', "/");
         let rel = rel.trim_start_matches('/');
         if let Some(b) = self.pak.get(&rel.to_ascii_lowercase()) {
-            return Some(b.clone());
+            return Some((b.clone(), FROM_MAP));
         }
-        for d in &self.dirs {
-            if let Ok(b) = fs::read(d.join(rel)) {
-                return Some(b);
+        for l in &self.layers {
+            for d in &l.dirs {
+                if let Ok(b) = fs::read(d.join(rel)) {
+                    return Some((b, l.label.as_str()));
+                }
+            }
+            if let Some(b) = l.vpks.iter().find_map(|v| v.read(rel)) {
+                return Some((b, l.label.as_str()));
             }
         }
-        self.vpks.iter().find_map(|v| v.read(rel))
+        None
+    }
+
+    pub fn read(&self, rel: &str) -> Option<Vec<u8>> {
+        self.read_from(rel).map(|(b, _)| b)
     }
 
     pub fn exists(&self, rel: &str) -> bool {
         let rel = rel.replace('\\', "/");
-        self.pak.contains_key(&rel.to_ascii_lowercase()) || self.dirs.iter().any(|d| d.join(&rel).exists()) || self.vpks.iter().any(|v| v.contains(&rel))
+        self.pak.contains_key(&rel.to_ascii_lowercase()) || self.layers.iter().any(|l| l.dirs.iter().any(|d| d.join(&rel).exists()) || l.vpks.iter().any(|v| v.contains(&rel)))
     }
 }
 
@@ -302,6 +354,8 @@ pub struct Summary {
     pub vmts: Vec<String>,
     pub missing_materials: Vec<String>,
     pub missing_models: Vec<String>,
+    /// How many of the written files came from each source (the map itself, "Portal 2", ...).
+    pub sources: std::collections::BTreeMap<String, usize>,
 }
 
 const SKY_FACES: [&str; 6] = ["ft", "bk", "lf", "rt", "up", "dn"];
@@ -320,13 +374,14 @@ pub fn extract(files: &Files, want: &Wanted, skyname: Option<&str>, out: &Path) 
         if dest.exists() {
             return true;
         }
-        match files.read(&key) {
-            Some(b) => {
+        match files.read_from(&key) {
+            Some((b, from)) => {
                 if let Some(p) = dest.parent() {
                     let _ = fs::create_dir_all(p);
                 }
                 if fs::write(&dest, b).is_ok() {
                     sum.written += 1;
+                    *sum.sources.entry(from.to_string()).or_insert(0) += 1;
                     true
                 } else {
                     false

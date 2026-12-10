@@ -6,6 +6,10 @@ use std::collections::HashSet;
 
 pub const NODRAW: &str = "tools/toolsnodraw";
 
+/// Player spawn classes of the other Source 1 games cs2imp reads maps from: Left 4 Dead (2) survivor start
+/// points / rescue closets / infected spawns, and Portal 2 co-op. Exact class names (not prefixes).
+const OTHER_GAME_SPAWNS: &[&str] = &["info_survivor_position", "info_survivor_rescue", "info_zombie_spawn", "info_coop_spawn"];
+
 /// Tool materials that never block movement or air for the purposes of flood fill.
 const NON_BLOCKING: &[&str] = &[
     "tools/toolsclip",
@@ -164,9 +168,15 @@ impl Vmf {
 
     /// Points known to be playable space: player spawns plus teleport destinations (KZ / surf / jump
     /// maps routinely teleport players into areas the flood fill cannot reach from spawn).
+    ///
+    /// Other Source games spawn players with their own classes: Left 4 Dead (2) survivors and infected, and
+    /// Portal 2 co-op (single-player Portal and Portal 2 use `info_player_start`).
     pub fn spawns(&self) -> Vec<V3> {
         let mut v = self.entity_origins("info_player_");
         v.extend(self.entity_origins("info_teleport_destination"));
+        for class in OTHER_GAME_SPAWNS {
+            v.extend(self.entity_origins(class));
+        }
         v
     }
 

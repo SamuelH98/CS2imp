@@ -151,6 +151,55 @@ fn norm(p: &str) -> String {
     p.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase()
 }
 
+/// Test helper: write `<dir>/<name>_dir.vpk` (a version 1 pack) plus `<name>_000.vpk` holding the given
+/// `(path, bytes)` files, and return the `_dir.vpk` path.
+#[cfg(test)]
+pub(crate) fn write_test_vpk(dir: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    use std::collections::BTreeMap;
+    let mut tree: BTreeMap<String, BTreeMap<String, Vec<(String, usize, usize)>>> = BTreeMap::new();
+    let mut data: Vec<u8> = vec![];
+    for (path, bytes) in files {
+        let path = path.replace('\\', "/");
+        let (d, f) = path.rsplit_once('/').unwrap_or((" ", path.as_str()));
+        let (stem, ext) = f.rsplit_once('.').unwrap_or((f, " "));
+        tree.entry(ext.to_string()).or_default().entry(d.to_string()).or_default().push((stem.to_string(), data.len(), bytes.len()));
+        data.extend_from_slice(bytes);
+    }
+    let mut t: Vec<u8> = vec![];
+    let cstr = |t: &mut Vec<u8>, s: &str| {
+        t.extend_from_slice(s.as_bytes());
+        t.push(0);
+    };
+    for (ext, dirs) in &tree {
+        cstr(&mut t, ext);
+        for (d, entries) in dirs {
+            cstr(&mut t, d);
+            for (stem, off, len) in entries {
+                cstr(&mut t, stem);
+                t.extend_from_slice(&0u32.to_le_bytes()); // crc
+                t.extend_from_slice(&0u16.to_le_bytes()); // preload bytes
+                t.extend_from_slice(&0u16.to_le_bytes()); // archive index
+                t.extend_from_slice(&(*off as u32).to_le_bytes());
+                t.extend_from_slice(&(*len as u32).to_le_bytes());
+                t.extend_from_slice(&0xFFFFu16.to_le_bytes());
+            }
+            t.push(0); // end of this directory's files
+        }
+        t.push(0); // end of this extension's directories
+    }
+    t.push(0); // end of extensions
+    let mut file = vec![];
+    file.extend_from_slice(&0x55AA_1234u32.to_le_bytes());
+    file.extend_from_slice(&1u32.to_le_bytes());
+    file.extend_from_slice(&(t.len() as u32).to_le_bytes());
+    file.extend_from_slice(&t);
+    let p = dir.join(format!("{name}_dir.vpk"));
+    fs::create_dir_all(dir).unwrap();
+    fs::write(&p, file).unwrap();
+    fs::write(dir.join(format!("{name}_000.vpk")), data).unwrap();
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
