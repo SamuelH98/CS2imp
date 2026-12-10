@@ -49,8 +49,6 @@ struct App {
     name: String,
     trim: bool,
     probes: bool,
-    /// Some(n) = the user fixed the number of rooms; None = detect it.
-    rooms: Option<usize>,
     air_gap_cull: bool,
     edge_fade: bool,
     tidy: crate::prefabs::Tidy,
@@ -115,7 +113,7 @@ fn status_row(ui: &mut egui::Ui, color: Color32, text: &str) {
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         style(ctx);
-        App { bsp: None, name: String::new(), trim: true, probes: true, rooms: None, air_gap_cull: true, edge_fade: true, tidy: crate::prefabs::Tidy::standard(), det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
+        App { bsp: None, name: String::new(), trim: true, probes: true, air_gap_cull: true, edge_fade: true, tidy: crate::prefabs::Tidy::standard(), det: job::detect(), notice: None, shared: Arc::new(Mutex::new(Shared::default())) }
     }
 
     fn snapshot(&self) -> Snap {
@@ -148,7 +146,7 @@ impl App {
     fn start(&mut self, ctx: &egui::Context) {
         let Some(bsp) = self.bsp.clone() else { return };
         *lock(&self.shared) = Shared { running: true, step: 0, of: 5, label: "Starting".into(), ..Default::default() };
-        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), trim: self.trim, probes: self.probes, probe_rooms: if self.probes { self.rooms } else { None }, air_gap_cull: self.air_gap_cull, edge_fade: self.edge_fade, tidy: self.tidy };
+        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), trim: self.trim, probes: self.probes, air_gap_cull: self.air_gap_cull, edge_fade: self.edge_fade, tidy: self.tidy };
 
         let (sh, c) = (self.shared.clone(), ctx.clone());
         let say = Reporter::with(move |e| {
@@ -239,21 +237,11 @@ impl App {
                 });
                 ui.add_enabled(!busy, egui::Checkbox::new(&mut self.trim, "Remove faces in the void and behind walls (trim, shrink and cull to the playable area)"));
                 ui.add_enabled(!busy, egui::Checkbox::new(&mut self.air_gap_cull, "Cull sealed air gaps (hollows too small to stand in, e.g. lamp housings)"));
-                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.probes, "Cubemaps and light probes (one volume per detected room)"));
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut self.probes, "Cubemaps and light probes (one per room, rooms are detected from the map)"));
                 if self.probes {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
                         ui.add_enabled(!busy, egui::Checkbox::new(&mut self.edge_fade, "Fade the edges of cubemaps that overlap a lot (only where it is safe; avoids seams)"));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        let mut manual = self.rooms.is_some();
-                        if ui.add_enabled(!busy, egui::Checkbox::new(&mut manual, "Choose the number of rooms myself (otherwise it is worked out from the map)")).changed() {
-                            self.rooms = if manual { Some(self.rooms.unwrap_or(10)) } else { None };
-                        }
-                        if let Some(n) = self.rooms.as_mut() {
-                            ui.add_enabled(!busy, egui::DragValue::new(n).clamp_range(1..=64));
-                        }
                     });
                 }
                 ui.label(RichText::new("Tidy prefabs: move these into their own prefab").strong());

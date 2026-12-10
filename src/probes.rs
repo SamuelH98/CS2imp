@@ -43,9 +43,13 @@ pub struct Probe {
 }
 
 pub struct ProbeOpts {
-    /// How far a box reaches into a neighbouring room's air (through a doorway side). A box is never grown
-    /// into solid rock or the void; this is the overlap between neighbouring rooms.
+    /// How far a box reaches into a neighbouring room's air (through a doorway side): the overlap between
+    /// neighbouring rooms.
     pub margin: f64,
+    /// How far a box goes past a room's own air where there is no neighbouring room: through the wall and
+    /// slightly into the void, so the volume really covers the whole room (walls, trim and props that touch
+    /// the wall included).
+    pub wall_margin: f64,
     pub voxel: f64,
     /// Never fewer rooms than this (the largest room is split to get there).
     pub min_rooms: usize,
@@ -69,6 +73,7 @@ impl Default for ProbeOpts {
     fn default() -> Self {
         ProbeOpts {
             margin: 64.0,
+            wall_margin: 32.0,
             voxel: 16.0,
             min_rooms: 1,
             max_rooms: 64,
@@ -748,9 +753,10 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
         lo[k as usize] = lo[k as usize].min(p - v3(h, h, h));
         hi[k as usize] = hi[k as usize].max(p + v3(h, h, h));
     });
-    // Boxes are the room's air, tight. `margin` is only added on a face where the slab it adds holds air of
-    // another room (so neighbours overlap through a doorway), never into solid rock or the void, and the
-    // result never leaves the playable air's overall bounds.
+    // Boxes are the room's air. `margin` is added on a face where the slab it adds holds air of another room
+    // (so neighbours overlap through a doorway, never beyond the playable air's overall bounds). On every
+    // other face the box only goes `wall_margin` past the air: through the wall and a little into the void,
+    // enough to cover the floor, ceiling and wall surfaces, never a long way out.
     // A voxel that touches a wall counts as solid, so a room's air stops up to one voxel short of its walls:
     // every box is grown by one voxel to reach the wall surface (into the wall, never into open void).
     let infl = v3(s, s, s);
@@ -784,10 +790,14 @@ pub fn plan(vmf: &Vmf, o: &ProbeOpts) -> Result<Vec<Probe>, String> {
             let lo_slab = (with(tl, a, (lo_edge - o.margin).max(axis(gmin, a))), with(tu, a, lo_edge));
             if axis(lo_slab.0, a) < lo_edge && slab_has_air(lo_slab.0, lo_slab.1) {
                 l = with(l, a, axis(lo_slab.0, a));
+            } else {
+                l = with(l, a, lo_edge - o.wall_margin);
             }
             let hi_slab = (with(tl, a, hi_edge), with(tu, a, (hi_edge + o.margin).min(axis(gmax, a))));
             if axis(hi_slab.1, a) > hi_edge && slab_has_air(hi_slab.0, hi_slab.1) {
                 u = with(u, a, axis(hi_slab.1, a));
+            } else {
+                u = with(u, a, hi_edge + o.wall_margin);
             }
         }
         out.push(Probe { origin, mins: l - origin, maxs: u - origin, from_cubemap, fade: v3(0.0, 0.0, 0.0) });
@@ -1144,17 +1154,19 @@ mod tests {
 
     #[test]
     fn boxes_never_reach_into_the_void_but_neighbours_still_overlap_through_a_doorway() {
-        // alone in a sealed chamber (interior 0..512): the box is the air, not the air plus a margin
+        // alone in a sealed chamber (interior 0..512 x 0..512 x 0..256, walls 32 thick): the box covers the
+        // whole room and goes slightly into the wall, but nowhere near the full overlap margin
         let single = rooms_of(1, 1, 1.0, [0.0; 3], &ProbeOpts::default());
         let (l, h) = abs(&single[0]);
-        assert!(l.x >= -16.0 && l.y >= -16.0 && l.z >= -16.0 && h.x <= 528.0 && h.y <= 528.0 && h.z <= 272.0, "{l:?} {h:?}");
+        assert!(l.x <= 0.0 && l.y <= 0.0 && l.z <= 0.0 && h.x >= 512.0 && h.y >= 512.0 && h.z >= 256.0, "covers the room: {l:?} {h:?}");
+        assert!(l.x >= -48.5 && l.y >= -48.5 && l.z >= -48.5 && h.x <= 560.5 && h.y <= 560.5 && h.z <= 304.5, "goes only a little past it: {l:?} {h:?}");
         // two chambers side by side: they reach into each other's air, but only on the facing sides
         let two = rooms_of(2, 1, 1.0, [0.0; 3], &ProbeOpts::default());
         assert_eq!(two.len(), 2);
         let (a, b) = (abs(&two[0]), abs(&two[1]));
         assert!(a.1.x > 512.0 + 16.0 && b.0.x < 544.0 - 16.0, "neighbours must overlap: {a:?} {b:?}");
-        assert!(a.0.x >= -16.0 && b.1.x <= 1056.0 + 16.0, "outer sides stay on the walls: {a:?} {b:?}");
-        assert!(a.0.y >= -16.0 && a.1.y <= 528.0 && b.1.z <= 272.0, "no growth up, down or sideways into rock");
+        assert!(a.0.x >= -48.5 && b.1.x <= 1056.0 + 48.5, "outer sides only go a little past the walls: {a:?} {b:?}");
+        assert!(a.0.y >= -48.5 && a.1.y <= 560.5 && b.1.z <= 304.5, "no long growth up, down or sideways");
     }
 
     fn boxp(l: [f64; 3], u: [f64; 3]) -> Probe {
@@ -1221,10 +1233,15 @@ mod tests {
     }
 
     #[test]
-    fn a_box_never_reaches_through_an_outer_wall_into_the_void() {
+    fn a_box_goes_a_little_into_the_void_but_never_far() {
         let p = rooms_of(1, 1, 1.0, [0.0; 3], &ProbeOpts::default());
         assert_eq!(p.len(), 1);
         let (l, u) = abs(&p[0]);
-        assert!(l.x >= -16.5 && l.y >= -16.5 && l.z >= -16.5 && u.x <= 528.5 && u.y <= 528.5 && u.z <= 272.5, "{l:?} {u:?}");
+        let reach = ProbeOpts::default().wall_margin + 16.5;
+        assert!(l.x >= -reach && l.y >= -reach && l.z >= -reach && u.x <= 512.0 + reach && u.y <= 512.0 + reach && u.z <= 256.0 + reach, "{l:?} {u:?}");
+        // and the overshoot can be turned right down
+        let tight = rooms_of(1, 1, 1.0, [0.0; 3], &ProbeOpts { wall_margin: 0.0, ..Default::default() });
+        let (l, u) = abs(&tight[0]);
+        assert!(l.x >= -16.5 && u.x <= 528.5, "{l:?} {u:?}");
     }
 }

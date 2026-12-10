@@ -48,7 +48,7 @@ USAGE:
                 --s1-content <source1 content dir, no spaces> (--vmf <file> | --bsp <file>)
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--no-clean] [--trim] [--cull-faces] [--split-skybox]
-                [--no-sky] [--no-lighting] [--no-probes] [--rooms 8-12] [--no-edge-fade] [--keep-air-gaps] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
+                [--no-sky] [--no-lighting] [--no-probes] [--no-edge-fade] [--keep-air-gaps] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
                 [--tidy-prefabs | --move-sound-to-audio-prefab | --organize-prefabs] [--tidy-dust] [--prefab-routes routes.txt]
   cs2imp prefabs <maps/prefabs/<map> dir> --map <map> [--extended] [--prefab-routes routes.txt] [--dry-run] [--restore]
                                   move entities between the importer's per-map prefab .vmap files (backs up first; EXPERIMENTAL)
@@ -82,7 +82,7 @@ struct Args {
 
 const VALUED: &[&str] = &[
     "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content",
-    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "rooms", "max-room-size", "margin", "merge-threshold", "fade-overlap", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
+    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "rooms", "max-room-size", "margin", "wall-margin", "merge-threshold", "fade-overlap", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
 ];
 
 fn parse_args(raw: &[String]) -> Args {
@@ -244,6 +244,9 @@ fn cmd_probes(a: &Args) -> Result<(), String> {
     if let Some(x) = a.val.get("fade-overlap") {
         o.fade_overlap = x.parse().map_err(|_| "--fade-overlap must be a number between 0 and 1 (0 = off)")?;
     }
+    if let Some(x) = a.val.get("wall-margin") {
+        o.wall_margin = x.parse().map_err(|_| "--wall-margin must be a number")?;
+    }
     if let Some(x) = a.val.get("margin") {
         o.margin = x.parse().map_err(|_| "--margin must be a number")?;
     }
@@ -362,10 +365,6 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         sky: !a.sw.contains("no-sky"),
         lighting: !a.sw.contains("no-lighting"),
         probes: !a.sw.contains("no-probes"),
-        probe_rooms: match a.val.get("rooms") {
-            Some(x) => Some(parse_rooms(x)?),
-            None => None,
-        },
         air_gap_cull: !a.sw.contains("keep-air-gaps"),
         edge_fade: !a.sw.contains("no-edge-fade"),
         sounds: !a.sw.contains("no-sounds"),
@@ -429,16 +428,6 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             s1: a.val.get("s1").map(PathBuf::from),
             trim: !a.sw.contains("no-trim"),
             probes: !a.sw.contains("no-probes"),
-            probe_rooms: match a.val.get("rooms") {
-                Some(x) => {
-                    let (lo, hi) = parse_rooms(x)?;
-                    if lo != hi {
-                        return Err("convert takes an exact room count: --rooms N (use the probes command for a range)".into());
-                    }
-                    Some(lo)
-                }
-                None => None,
-            },
             air_gap_cull: !a.sw.contains("keep-air-gaps"),
             edge_fade: !a.sw.contains("no-edge-fade"),
             tidy: tidy_from_switches(a, true),

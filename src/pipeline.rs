@@ -409,8 +409,6 @@ pub struct ImportArgs {
     pub sky: bool,
     pub lighting: bool,
     pub probes: bool,
-    /// Fix the number of rooms (min, max) instead of detecting it. `(n, n)` = exactly n.
-    pub probe_rooms: Option<(usize, usize)>,
     /// Cull sealed air gaps (hollows too small to stand in); off keeps every pocket with an entity in it.
     pub air_gap_cull: bool,
     /// Fade the edges of cubemaps that overlap a larger one a lot (only where that is safe, see probes.rs).
@@ -667,10 +665,6 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         let mut popts = crate::probes::ProbeOpts::default();
         if !a.edge_fade {
             popts.fade_overlap = 0.0;
-        }
-        if let Some((lo, hi)) = a.probe_rooms {
-            popts.min_rooms = lo;
-            popts.max_rooms = hi;
         }
         match crate::probes::plan(&vmf, &popts) {
             Ok(plan) => {

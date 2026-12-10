@@ -125,8 +125,6 @@ pub struct Request {
     pub trim: bool,
     /// Generate cubemaps / light probes (one volume per detected room).
     pub probes: bool,
-    /// Fix the number of rooms instead of detecting it.
-    pub probe_rooms: Option<usize>,
     /// Cull sealed air gaps (hollows too small to stand in).
     pub air_gap_cull: bool,
     /// Fade the edges of cubemaps that overlap a larger one a lot.
@@ -200,7 +198,6 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
         sky: true,
         lighting: true,
         probes: req.probes,
-        probe_rooms: req.probe_rooms.map(|n| (n, n)),
         air_gap_cull: req.air_gap_cull,
         edge_fade: req.edge_fade,
         sounds: true,
@@ -289,7 +286,7 @@ mod tests {
             }
         });
         let out = convert(
-            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, trim: false, probes: true, probe_rooms: None, air_gap_cull: true, edge_fade: true, tidy: Default::default() },
+            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default() },
             say,
         )
         .expect("conversion should succeed without CS2 installed");
@@ -309,7 +306,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("x.bsp");
         fs::write(&f, b"this is not a bsp at all").unwrap();
-        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, trim: false, probes: true, probe_rooms: None, air_gap_cull: true, edge_fade: true, tidy: Default::default() }, Reporter::with(|_| {})).err().unwrap();
+        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default() }, Reporter::with(|_| {})).err().unwrap();
         assert!(e.contains("VBSP"), "{e}");
         let _ = fs::remove_dir_all(&dir);
     }
