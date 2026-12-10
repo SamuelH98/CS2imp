@@ -83,6 +83,20 @@ Verified here, on the real map:
 
 cs2imp reads the maps' needed Source 1 files itself from CS:GO's `pak01_dir.vpk` (install the separate **csgo legacy** app on Steam) and from loose folders, writes them into the importer's content folder, and hands Valve's importer a small `csgo` folder with no VPKs in it. This avoids `FATAL ERROR: ...pak01.vpk Failed to load file (invalid)!` from the importer. The log lists any material or model it could not find.
 
+### Portal, Portal 2 and Left 4 Dead 2
+
+If these are installed, cs2imp reads their files too. Each game's own `gameinfo.txt` `SearchPaths` decide what is searched (Portal 2: `update`, `portal2_dlc3..1`, `portal2`; Left 4 Dead 2: `update`, `left4dead2_dlc3..1`, `left4dead2`, `hl2`; Portal: `portal_pak`, the Half-Life 2 packs and `platform_misc`). The map's own game is searched first, guessed from its entities (override with `--game portal2|l4d2|portal|csgo`), and every other installed game fills any gaps. `cs2imp games` lists what was found; set `CS2IMP_STEAM=<folder>` if Steam is not in its default place. Maps with LZMA-compressed lumps (most official Portal 2 / L4D2 maps) are still not supported.
+
+## Antivirus warnings (false positives)
+
+Some antivirus programs flag `cs2imp.exe`. It is an unsigned program that writes files and starts another program (Valve's importer), which is what heuristic scanners react to; the source is all here and builds with plain `cargo build --release`. To check a download:
+
+- Compare its SHA-256 with `SHA256SUMS.txt` on the release page.
+- Verify it was built from this repo by GitHub Actions: `gh attestation verify <file> --repo SamuelH98/cs2imp`.
+- Or build it yourself from source.
+
+If a vendor flags it, submit the file as a false positive (Microsoft: https://www.microsoft.com/wdsi/filesubmission). Code signing (e.g. the free SignPath Foundation program for open-source projects) is the one fix that removes the warning for good, and is not set up yet.
+
 ## Limits
 
 - `.pcf` -> `.vpcf` conversion is **not implemented yet.** Done and verified: the KV3 text writer/parser (`src/kv3.rs`). Not done: the PCF reader, the Source 1 -> CS2 function mapping table and the `particles.rs` integration (`--no-pcf-convert`). Blocked on real input: the map's BSP pak contains no `.pcf`, and no Source 1 install is available to the developer, so a binary PCF reader could not be checked against a real file; the only CS2 `.vpcf` available shows 9 class names, which is too few to build a mapping table without guessing. Existing behaviour (`particle_map.txt` rewrite + report) is unchanged.
