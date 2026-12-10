@@ -36,6 +36,12 @@ import_ok = 0,100
 # list ({filelist}) and then compiled, the way cs2-map-importer does it.
 import_materials = "{cs2game}/bin/win64/source1import.exe" -retail -nop4 -nop4sync -src1gameinfodir "{s1game}" -src1contentdir "{s1content}" -s2addon {addon} -game csgo -usefilelist "{filelist}"
 compile_materials = "{cs2game}/bin/win64/resourcecompiler.exe" -retail -nop4 -game csgo -filelist "{filelist}"
+
+# Models: Valve's map importer only writes the map. Each .mdl is converted to .vmdl with cs_mdl_import, the way
+# cs2-map-importer does it ({model} is the path relative to {s1game}, {addon_content} the addon's content folder),
+# then the .vmdl files are compiled. Without this every prop shows as "Reference to missing asset ... .vmdl".
+import_model = "{cs2game}/bin/win64/cs_mdl_import.exe" -nop4 -i "{s1game}" -o "{addon_content}" "{model}"
+compile_models = "{cs2game}/bin/win64/resourcecompiler.exe" -retail -nop4 -game csgo -filelist "{filelist}"
 "#;
 
 pub struct Config {
@@ -46,6 +52,8 @@ pub struct Config {
     pub import_ok: Vec<i32>,
     pub import_materials: String,
     pub compile_materials: String,
+    pub import_model: String,
+    pub compile_models: String,
 }
 
 impl Config {
@@ -84,6 +92,8 @@ pub fn load_config(path: Option<&Path>) -> Result<Config, String> {
         import_ok: codes("import_ok"),
         import_materials: g("import_materials"),
         compile_materials: g("compile_materials"),
+        import_model: g("import_model"),
+        compile_models: g("compile_models"),
     })
 }
 
@@ -156,14 +166,28 @@ fn pump(r: impl Read, mut f: impl FnMut(String)) {
 /// `yes`: answer "y" to any confirmation prompt the tool shows (Valve's importer asks before importing
 /// from a game folder it does not recognise, then waits; with no input it gives up with exit code -1).
 fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option<&str>, ok: &[i32], dry: bool, yes: bool) -> Result<Vec<String>, String> {
+    let (code, last, prog) = run_raw(say, template, vars, cwd, dry, yes, true)?;
+    if (ok.is_empty() && code == 0) || ok.contains(&code) {
+        Ok(last)
+    } else {
+        let name = Path::new(&prog).file_name().map_or(prog.clone(), |n| n.to_string_lossy().to_string());
+        Err(format!("{name} stopped with exit code {code} (expected one of {ok:?}). {}", last_output(&last)))
+    }
+}
+
+/// Run a tool and return `(exit code, its last lines, program)`; an error only when it cannot be started.
+/// `echo` forwards the tool's output to the log (off for the many small runs of the model converter).
+fn run_raw(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option<&str>, dry: bool, yes: bool, echo: bool) -> Result<(i32, Vec<String>, String), String> {
     let args: Vec<String> = split_args(template).iter().map(|a| subst(a, vars)).collect();
     let Some((prog, rest)) = args.split_first() else {
         return Err("empty command template".into());
     };
     let cwd = cwd.map(|c| subst(c, vars));
-    say.line(format!("> {} {}{}", prog, rest.join(" "), cwd.as_ref().map(|c| format!("   (in {c})")).unwrap_or_default()));
+    if echo {
+        say.line(format!("> {} {}{}", prog, rest.join(" "), cwd.as_ref().map(|c| format!("   (in {c})")).unwrap_or_default()));
+    }
     if dry {
-        return Ok(Vec::new());
+        return Ok((0, Vec::new(), prog.clone()));
     }
     let mut cmd = Command::new(prog);
     cmd.args(rest).stdin(if yes { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -184,11 +208,11 @@ fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option
             });
         }
     }
-    // Remember the last few lines the tool printed, so a failure can say what it last said.
+    // Remember the last lines the tool printed, so a failure can say what it last said.
     let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
     fn keep(t: &Mutex<VecDeque<String>>, l: &str) {
         let mut t = t.lock().unwrap_or_else(|e| e.into_inner());
-        if t.len() >= 8 {
+        if t.len() >= 24 {
             t.pop_front();
         }
         t.push_back(l.to_string());
@@ -198,14 +222,18 @@ fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option
         std::thread::spawn(move || {
             pump(e, |l| {
                 keep(&t, &l);
-                s.line(l)
+                if echo {
+                    s.line(l)
+                }
             })
         })
     });
     if let Some(o) = child.stdout.take() {
         pump(o, |l| {
             keep(&tail, &l);
-            say.line(l)
+            if echo {
+                say.line(l)
+            }
         });
     }
     if let Some(t) = err_thread {
@@ -214,19 +242,14 @@ fn run(say: &Reporter, template: &str, vars: &HashMap<&str, String>, cwd: Option
     let st = child.wait().map_err(|e| format!("'{prog}': {e}"))?;
     let code = st.code().unwrap_or(-1);
     let last: Vec<String> = tail.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
-    if (ok.is_empty() && st.success()) || ok.contains(&code) {
-        Ok(last)
-    } else {
-        let name = Path::new(prog).file_name().map_or(prog.clone(), |n| n.to_string_lossy().to_string());
-        Err(format!("{name} stopped with exit code {code} (expected one of {ok:?}). {}", last_output(&last)))
-    }
+    Ok((code, last, prog.clone()))
 }
 
 fn last_output(last: &[String]) -> String {
     if last.is_empty() {
         "It printed nothing.".to_string()
     } else {
-        format!("Its last output:\n{}", last.join("\n"))
+        format!("Its last output:\n{}", last[last.len().saturating_sub(8)..].join("\n"))
     }
 }
 
@@ -354,6 +377,102 @@ fn import_materials(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, 
         let _ = fs::remove_file(&clist);
     }
     Ok(todo.into_iter().filter(|m| !vmat_of(m).exists()).collect())
+}
+
+/// Valve's importer and `cs_mdl_import` look for `.vmt`/`.vtf`/`.mdl` files in the Source 1 *game* folder they are
+/// given (`-src1gameinfodir` / `-i`), but the game files cs2imp pulls out of the VPKs land in the content folder.
+/// Left alone, the importer logs `GetMappingDimensionsForVMT: can't open ...` for every material (texture
+/// scales come out wrong) and every `.vmt` fails with `*** Error Importing` because its `.vtf` is not found.
+/// Copy `materials/` and `models/` over (files already there, such as the BSP's embedded ones, win).
+fn mirror_to_game(from: &Path, to: &Path) -> usize {
+    fn walk(from: &Path, to: &Path, n: &mut usize) {
+        let Ok(rd) = fs::read_dir(from) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            let dest = to.join(e.file_name());
+            if p.is_dir() {
+                walk(&p, &dest, n);
+            } else if !dest.exists() {
+                if let Some(d) = dest.parent() {
+                    let _ = fs::create_dir_all(d);
+                }
+                if fs::copy(&p, &dest).is_ok() {
+                    *n += 1;
+                }
+            }
+        }
+    }
+    if from == to {
+        return 0;
+    }
+    let mut n = 0;
+    for sub in ["materials", "models"] {
+        walk(&from.join(sub), &to.join(sub), &mut n);
+    }
+    n
+}
+
+/// Convert the map's `.mdl` models to `.vmdl` with `cs_mdl_import` (one run per model, a few at a time) and compile
+/// them. Returns the models that did not come out as a `.vmdl`.
+fn import_models(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, addon_content: &Path, work_dir: &Path, mdls: &[String]) -> Result<Vec<String>, String> {
+    let vmdl_of = |m: &str| addon_content.join(format!("{}.vmdl", m.trim_end_matches(".mdl")));
+    let todo: Vec<String> = mdls.iter().filter(|m| !vmdl_of(m).exists()).cloned().collect();
+    if todo.is_empty() {
+        return Ok(vec![]);
+    }
+    if cfg.import_model.trim().is_empty() {
+        return Err("no import_model command is configured".into());
+    }
+    let mut v0 = vars.clone();
+    v0.insert("addon_content", addon_content.to_string_lossy().to_string());
+    let prog = split_args(&cfg.import_model).first().map(|p| subst(p, &v0)).unwrap_or_default();
+    if !Path::new(&prog).exists() {
+        return Err(format!("{prog} not found (the CS2 install needs cs_mdl_import.exe; models stay unconverted)"));
+    }
+    say.line(format!("  converting {} models", todo.len()));
+    let queue = Mutex::new(todo.iter().cloned().collect::<VecDeque<String>>());
+    let failed: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            let (queue, failed, v0, s) = (&queue, &failed, &v0, say.clone());
+            let template = cfg.import_model.as_str();
+            sc.spawn(move || loop {
+                let Some(m) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { break };
+                let mut v = v0.clone();
+                v.insert("model", m.replace('/', std::path::MAIN_SEPARATOR_STR));
+                let vmdl = PathBuf::from(&v["addon_content"]).join(format!("{}.vmdl", m.trim_end_matches(".mdl")));
+                let res = run_raw(&s, template, &v, None, false, false, false);
+                let done = matches!(&res, Ok((_, last, _)) if last.iter().any(|l| l.to_ascii_lowercase().contains("successfully converted"))) || vmdl.exists();
+                if !done {
+                    let why = match res {
+                        Ok((code, last, _)) => last.last().cloned().unwrap_or_else(|| format!("exit code {code}, no output")),
+                        Err(e) => e,
+                    };
+                    failed.lock().unwrap_or_else(|e| e.into_inner()).push((m, why));
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
+    for (m, why) in failed.iter().take(5) {
+        say.line(format!("    {m}: {why}"));
+    }
+
+    let made: Vec<&String> = todo.iter().filter(|m| vmdl_of(m).exists()).collect();
+    if !made.is_empty() {
+        let clist = work_dir.join("temp_mdl_compile.txt");
+        let text: String = made.iter().map(|m| format!("{}\n", vmdl_of(m).to_string_lossy().replace('/', "\\"))).collect();
+        fs::write(&clist, text).map_err(|e| format!("cannot write {}: {e}", clist.display()))?;
+        let mut v = vars.clone();
+        v.insert("filelist", clist.to_string_lossy().to_string());
+        // compiling is best effort: Hammer compiles missing .vmdl_c files on demand
+        if let Err(e) = run(say, &cfg.compile_models, &v, None, &[], false, false) {
+            say.line(format!("  warning: compiling models: {e}"));
+        }
+        let _ = fs::remove_file(&clist);
+    }
+    Ok(todo.into_iter().filter(|m| !vmdl_of(m).exists()).collect())
 }
 
 /// Source 1 tool textures that have no CS2 counterpart but still end up on imported meshes. `toolsorigin`
@@ -648,10 +767,16 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     }
 
     let mut map_vmts: Vec<String> = vec![];
+    let mut map_mdls: Vec<String> = vec![];
     {
         let want = crate::assets::wanted(&vmf);
         let sum = crate::assets::extract(&files, &want, vmf.skyname().as_deref(), &a.s1content);
         map_vmts = sum.vmts.clone();
+        map_mdls = sum.models.clone();
+        let mirrored = mirror_to_game(&a.s1content, &a.s1game);
+        if mirrored > 0 {
+            say.line(format!("  copied {mirrored} extracted materials/models into the importer's game folder (it reads them from there)"));
+        }
         say.line(format!(
             "  Source 1 files: wrote {} ({} materials, {} models used by the map)",
             sum.written,
@@ -736,6 +861,20 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             say.line(format!("  particle report could not be written: {e}"));
         }
     }
+    {
+        let o = crate::fixlogic::prune(&mut vmf);
+        if !o.entities_removed.is_empty() || o.connections_dropped > 0 {
+            say.line(format!(
+                "  I/O cleanup: removed {} entities CS2 has no class for ({}), dropped {} connections to missing or unusable targets",
+                o.entities_removed.len(),
+                o.entities_removed.iter().take(6).cloned().collect::<Vec<_>>().join(", "),
+                o.connections_dropped
+            ));
+            for e in &o.examples {
+                say.line(format!("    e.g. {e}"));
+            }
+        }
+    }
     let after = report::stats(&vmf);
     // what the importer is about to be given: names and probe boxes to put back if it drops or resets them
     let name_hints = crate::probefix::hints_from_vmf(&vmf);
@@ -789,6 +928,14 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         }
     }
 
+    if !map_mdls.is_empty() {
+        match import_models(&say, &cfg, &vars, &addon_content, &work_dir, &map_mdls) {
+            Ok(failed) if failed.is_empty() => say.line(format!("  models: all {} converted", map_mdls.len())),
+            Ok(failed) => say.line(format!("  models: {} did not convert (they stay missing in Hammer): {}", failed.len(), failed.iter().take(10).cloned().collect::<Vec<_>>().join(", "))),
+            Err(e) => say.line(format!("  models: conversion failed: {e}")),
+        }
+    }
+
     tool_stubs(&say, &a.cs2game, &addon_content, &vmf_path);
     // last: whatever the maps still reference that exists nowhere becomes a CS2 material (or a gray stand-in)
     crate::fixmat::run(&say, &a.cs2game, &a.addon, &addon_content, false);
@@ -801,6 +948,33 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_config_has_model_commands() {
+        let c = load_config(None).unwrap();
+        assert!(c.import_model.contains("cs_mdl_import"));
+        assert!(c.import_model.contains("{model}") && c.import_model.contains("{addon_content}"));
+        assert!(c.compile_models.contains("resourcecompiler"));
+    }
+
+    #[test]
+    fn mirror_copies_materials_and_models_but_never_overwrites() {
+        let t = std::env::temp_dir().join(format!("cs2imp_mirror_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (from, to) = (t.join("content"), t.join("game"));
+        for f in ["materials/a/x.vmt", "materials/a/x.vtf", "models/m/y.mdl", "maps/skip.vmf"] {
+            let p = from.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, "from").unwrap();
+        }
+        fs::create_dir_all(to.join("materials/a")).unwrap();
+        fs::write(to.join("materials/a/x.vmt"), "kept").unwrap();
+        assert_eq!(mirror_to_game(&from, &to), 2);
+        assert_eq!(fs::read_to_string(to.join("materials/a/x.vmt")).unwrap(), "kept");
+        assert!(to.join("models/m/y.mdl").exists() && !to.join("maps").exists());
+        assert_eq!(mirror_to_game(&from, &from), 0);
+        let _ = fs::remove_dir_all(&t);
+    }
+
     use super::*;
 
     fn capture() -> (Reporter, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {

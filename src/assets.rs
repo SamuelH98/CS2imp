@@ -354,6 +354,8 @@ pub struct Summary {
     pub vmts: Vec<String>,
     pub missing_materials: Vec<String>,
     pub missing_models: Vec<String>,
+    /// Every model (`models/<n>.mdl`) that was found and written, for converting to `.vmdl` afterwards.
+    pub models: Vec<String>,
     /// How many of the written files came from each source (the map itself, "Portal 2", ...).
     pub sources: std::collections::BTreeMap<String, usize>,
 }
@@ -400,6 +402,7 @@ pub fn extract(files: &Files, want: &Wanted, skyname: Option<&str>, out: &Path) 
     for m in &want.models {
         let stem = m.trim_end_matches(".mdl").to_string();
         if put(m, &mut sum) {
+            sum.models.push(m.clone());
             for ext in ["vvd", "dx90.vtx", "dx80.vtx", "sw.vtx", "phy"] {
                 put(&format!("{stem}.{ext}"), &mut sum);
             }

@@ -7,6 +7,7 @@ mod bsp;
 mod clean;
 mod decompile;
 mod dmx;
+mod fixlogic;
 mod fixmat;
 mod games;
 mod geom;
