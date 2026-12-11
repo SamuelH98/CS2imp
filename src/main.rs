@@ -7,6 +7,7 @@ mod bsp;
 mod clean;
 mod decompile;
 mod dmx;
+mod fgd;
 mod fixlogic;
 mod fixmat;
 mod games;
@@ -14,6 +15,7 @@ mod geom;
 #[cfg(feature = "gui")]
 mod gui;
 mod inspect;
+mod ioprune;
 mod job;
 mod kv;
 mod kv3;

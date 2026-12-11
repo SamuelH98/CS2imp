@@ -586,6 +586,50 @@ fn fix_after_import(say: &Reporter, map: &str, dry_run: bool, addon_content: &Pa
     }
 }
 
+/// Post-import: drop the entity connections Hammer would flag as "Invalid Output", judged against CS2's own FGD
+/// entity definitions (see `ioprune.rs`). Never fails the conversion; originals are kept as `*.cs2imp_bak`.
+fn prune_prefab_io(say: &Reporter, cs2game: &Path, map: &str, dry_run: bool, addon_content: &Path) {
+    let dir = crate::prefabs::prefab_dir(addon_content, map);
+    if !dir.is_dir() {
+        return;
+    }
+    let (defs, files) = match crate::fgd::Defs::load(cs2game) {
+        Ok(x) => x,
+        Err(e) => {
+            say.line(format!("  I/O check skipped: {e}"));
+            return;
+        }
+    };
+    match crate::ioprune::run(&dir, map, &defs, dry_run) {
+        Ok(o) => {
+            say.line(format!(
+                "  I/O check against CS2's entity definitions ({} classes from {}): {} invalid connections dropped",
+                defs.len(),
+                files.join(", "),
+                o.dropped
+            ));
+            for (n, why) in o.by_reason.iter().zip(crate::ioprune::REASONS) {
+                if *n > 0 {
+                    say.line(format!("    {n} x {why}"));
+                }
+            }
+            for e in &o.examples {
+                say.line(format!("    e.g. {e}"));
+            }
+            if o.cross_prefab > 0 {
+                say.line(format!("    {} connections point into a different prefab file; kept (Hammer may still flag them)", o.cross_prefab));
+            }
+            if o.unrecognized > 0 {
+                say.line(format!("    {} connections were not in the expected format and were left alone", o.unrecognized));
+            }
+            for l in &o.log {
+                say.line(format!("    {l}"));
+            }
+        }
+        Err(e) => say.line(format!("  I/O check skipped, nothing changed: {e}")),
+    }
+}
+
 fn organize_prefabs_with(say: &Reporter, tidy: crate::prefabs::Tidy, routes_file: Option<&Path>, map: &str, dry_run: bool, addon_content: &Path) {
     say.line("  prefabs: moving entities between the importer's prefab files (EXPERIMENTAL: not yet opened in Hammer)");
     let text = match routes_file {
@@ -921,6 +965,8 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     if a.tidy.any() {
         organize_prefabs(&say, &a, &addon_content);
     }
+
+    prune_prefab_io(&say, &a.cs2game, &a.map, a.dry_run, &addon_content);
 
     if !map_vmts.is_empty() {
         match import_materials(&say, &cfg, &vars, &addon_content, &work_dir, &map_vmts) {
