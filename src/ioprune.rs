@@ -35,6 +35,8 @@ pub struct Outcome {
     pub cross_prefab: usize,
     /// Connections without `outputName` / `targetName` / `inputName` (schema not recognised): left alone.
     pub unrecognized: usize,
+    /// Targets whose spelling differed from the entity's real name (case, stray spaces): rewritten to match exactly.
+    pub renamed: usize,
     pub examples: Vec<String>,
     pub log: Vec<String>,
 }
@@ -45,6 +47,8 @@ struct Ent {
     props: usize,
     class: String,
     name: String,
+    /// `name` as written (not lower-cased): connections have to match it exactly for Hammer.
+    exact: String,
     conns: Vec<usize>,
 }
 
@@ -56,6 +60,7 @@ fn entities(d: &Doc) -> Vec<Ent> {
             props: p,
             class: d.attr_str(p, "classname").unwrap_or_default().to_ascii_lowercase(),
             name: d.attr_str(p, "targetname").unwrap_or_default().to_ascii_lowercase(),
+            exact: d.attr_str(p, "targetname").unwrap_or_default(),
             conns: d.attr_els(e, "connectionsData"),
         });
     }
@@ -123,6 +128,15 @@ pub fn prune_docs(docs: &mut [Option<Doc>], defs: &Defs) -> Result<(Outcome, Vec
     for fi in 0..docs.len() {
         let Some(d) = docs[fi].as_ref() else { continue };
         let mut gone: HashSet<usize> = HashSet::new();
+        // lower-cased name -> every spelling used by an entity of this file (Source 1 compares names without case,
+        // Hammer may not, so a connection must use the entity's own spelling)
+        let mut spellings: HashMap<String, HashSet<String>> = HashMap::new();
+        for e in &ents[fi] {
+            if !e.name.is_empty() {
+                spellings.entry(e.name.clone()).or_default().insert(e.exact.clone());
+            }
+        }
+        let mut renames: Vec<(usize, String)> = vec![];
         // who references each element, so only a plain leaf connection is ever removed (built on first use: most
         // files have nothing to drop)
         let mut referrers: Option<Vec<usize>> = None;
@@ -146,6 +160,15 @@ pub fn prune_docs(docs: &mut [Option<Doc>], defs: &Defs) -> Result<(Outcome, Vec
                     } else if here.iter().all(|(_, cl)| !defs.accepts_input(cl, &input_l)) {
                         Some(1)
                     } else {
+                        // valid: make sure it is spelled exactly like the entity it reaches
+                        if let Some(sp) = spellings.get(&target_l) {
+                            if sp.len() == 1 {
+                                let exact = sp.iter().next().unwrap();
+                                if exact != &target {
+                                    renames.push((c, exact.clone()));
+                                }
+                            }
+                        }
                         None
                     }
                 } else if defs.knows(&target_l) || classes_present.contains(&target_l) {
@@ -204,6 +227,26 @@ pub fn prune_docs(docs: &mut [Option<Doc>], defs: &Defs) -> Result<(Outcome, Vec
             }
             out.keys_cleared += clear.len();
             changed[fi] = true;
+        }
+        if !renames.is_empty() {
+            let d = docs[fi].as_mut().unwrap();
+            let mut n = 0;
+            for (c, exact) in &renames {
+                if gone.contains(c) {
+                    continue;
+                }
+                let vi = d.intern(exact.as_bytes());
+                if let Some(a) = d.attr_mut(*c, "targetName") {
+                    if let Value::One(Scalar::StrIdx(si)) = &mut a.value {
+                        *si = vi;
+                        n += 1;
+                    }
+                }
+            }
+            if n > 0 {
+                out.renamed += n;
+                changed[fi] = true;
+            }
         }
         if !gone.is_empty() {
             out.dropped += gone.len();
@@ -406,6 +449,22 @@ mod tests {
     }
 
     #[test]
+    fn target_spelling_is_made_to_match_the_entity() {
+        let mut d = Doc::read(GAMEPLAY).unwrap();
+        let e = entity_els(&d);
+        make_entity(&mut d, e[0], "logic_relay", "InstanceAuto12-relay_off");
+        make_entity(&mut d, e[1], "logic_relay", "InstanceAuto12-Glass1");
+        connect(&mut d, e[0], "OnTrigger", "instanceauto12-glass1", "Trigger");
+        connect(&mut d, e[0], "OnTrigger", " InstanceAuto12-Glass1 ", "Enable");
+        let mut docs = vec![Some(d)];
+        let (o, changed) = prune_docs(&mut docs, &defs()).unwrap();
+        assert!(changed[0]);
+        assert_eq!((o.dropped, o.renamed), (0, 2), "{o:?}");
+        let d = docs[0].as_ref().unwrap();
+        assert_eq!(conn_targets(d, entity_els(d)[0]), vec!["InstanceAuto12-Glass1>Trigger", "InstanceAuto12-Glass1>Enable"]);
+    }
+
+    #[test]
     fn point_template_keys_naming_nothing_are_cleared() {
         let mut d = Doc::read(GAMEPLAY).unwrap();
         let e = entity_els(&d);
@@ -447,9 +506,10 @@ mod tests {
         connect(&mut d, e[1], "OnTrigger", "ma", "Kill");
         let mut docs = vec![Some(d)];
         let (o, _) = prune_docs(&mut docs, &defs()).unwrap();
-        assert_eq!(o.by_reason, [1, 1, 0], "{o:?}");
+        // undefined class = no valid input at all, `Kill` included (the L4D2 car alarm's `info_remarkable`)
+        assert_eq!(o.by_reason, [1, 2, 0], "{o:?}");
         let d = docs[0].as_ref().unwrap();
-        assert_eq!(conn_targets(d, entity_els(d)[1]), vec!["ma>Kill"]);
+        assert!(conn_targets(d, entity_els(d)[1]).is_empty());
     }
 
     #[test]

@@ -644,6 +644,9 @@ fn prune_prefab_io(say: &Reporter, cs2game: &Path, map: &str, dry_run: bool, add
             if o.cross_prefab > 0 {
                 say.line(format!("    {} of those pointed into a different prefab file (names are local to a prefab)", o.cross_prefab));
             }
+            if o.renamed > 0 {
+                say.line(format!("    {} connection targets re-spelled to match the entity's exact name", o.renamed));
+            }
             if o.unrecognized > 0 {
                 say.line(format!("    {} connections were not in the expected format and were left alone", o.unrecognized));
             }

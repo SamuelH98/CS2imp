@@ -37,12 +37,12 @@ pub struct Defs {
     flat: RefCell<HashMap<String, Rc<Flat>>>,
 }
 
-/// Inputs every entity accepts in Source 2 (declared on `Targetname` in the FGDs, listed again so a class whose
-/// `base()` chain we could not follow is never blamed for them).
-const UNIVERSAL_INPUTS: &[&str] = &[
-    "kill", "killhierarchy", "addoutput", "fireuser1", "fireuser2", "fireuser3", "fireuser4", "setparent", "clearparent",
-    "setparentattachment", "setparentattachmentmaintainoffset", "callscriptfunction", "runscriptcode",
-];
+/// Inputs valid on any entity *CS2 defines*. Nothing else is: Hammer reports `SetParentAttachment` / `RunScriptCode`
+/// on a class that does not declare them as an invalid output. An entity whose class CS2 has no definition for at all
+/// (`npc_personality_core`, `generic_actor`, `info_remarkable`, `prop_car_glass`) accepts no input whatsoever: Hammer
+/// rejected `SetParentAttachment` / `RunScriptCode` on `@sphere` / `@glados`, and the `Kill`s aimed at the car alarm's
+/// `info_remarkable`.
+const UNIVERSAL_INPUTS: &[&str] = &["kill", "killhierarchy", "addoutput", "fireuser1", "fireuser2", "fireuser3", "fireuser4"];
 /// Fewer classes than this means the definitions were not really loaded (CS2's have several hundred).
 const MIN_CLASSES: usize = 150;
 const UNIVERSAL_OUTPUTS: &[&str] = &["onuser1", "onuser2", "onuser3", "onuser4", "onkilled"];
@@ -349,7 +349,8 @@ impl Defs {
         match self.has(class, name, input) {
             Some(b) => b,
             None if class.is_empty() || !self.looks_complete() => true,
-            None => (if input { UNIVERSAL_INPUTS } else { UNIVERSAL_OUTPUTS }).contains(&name.to_ascii_lowercase().as_str()),
+            // undefined class: no input is valid (not even `Kill`); its outputs keep the universal ones
+            None => !input && UNIVERSAL_OUTPUTS.contains(&name.to_ascii_lowercase().as_str()),
         }
     }
 
@@ -492,9 +493,35 @@ mod tests {
         assert!(d.looks_complete());
         assert!(!d.declares_output("prop_car_alarm", "OnCarAlarmStart"));
         assert!(!d.accepts_input("env_sprite", "ShowSprite"));
-        assert!(d.accepts_input("env_sprite", "Kill") && d.declares_output("env_sprite", "OnUser1"), "universal ones always pass");
+        assert!(!d.accepts_input("env_sprite", "Kill") && d.declares_output("env_sprite", "OnUser1"), "undefined class: no inputs, universal outputs");
         assert!(d.accepts_input("", "Anything"), "an entity with no class is not judged");
         assert!(d.declares_output("logic_relay", "OnTrigger") && !d.declares_output("logic_relay", "OnNope"));
+    }
+
+    fn small_none() -> Defs {
+        defs() // the tiny test set: looks_complete() is false
+    }
+
+    #[test]
+    fn declared_inputs_are_not_waved_through_for_known_classes() {
+        let mut d = defs();
+        for i in 0..MIN_CLASSES {
+            d.parse(&format!("@PointClass = filler_{i} [ ]"));
+        }
+        // logic_relay is defined and does not declare these: Hammer calls them invalid
+        assert!(!d.accepts_input("logic_relay", "SetParentAttachment"));
+        assert!(!d.accepts_input("logic_relay", "RunScriptCode"));
+        // universal ones still pass, and a class the FGDs do not know keeps the benefit of the doubt
+        assert!(d.accepts_input("logic_relay", "Kill") && d.accepts_input("logic_relay", "FireUser2"));
+        // an undefined class (npc_personality_core, generic_actor) is no better off: Hammer rejected both on @sphere / @glados
+        assert!(!d.accepts_input("npc_personality_core", "SetParentAttachment"));
+        assert!(!d.accepts_input("generic_actor", "RunScriptCode"));
+        assert!(!d.accepts_input("info_remarkable", "Kill"), "Kill is no exception for a class CS2 lacks");
+        // with no definitions loaded nothing is judged
+        assert!(small_none().accepts_input("generic_actor", "RunScriptCode"));
+        // ... and a class that declares one is fine
+        d.parse("@PointClass = logic_script [ input RunScriptCode(string) ]");
+        assert!(d.accepts_input("logic_script", "RunScriptCode"));
     }
 
     #[test]
