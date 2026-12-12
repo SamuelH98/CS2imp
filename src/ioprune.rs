@@ -6,12 +6,12 @@
 //! of the importer's prefab files against CS2's own entity definitions (see `fgd.rs`):
 //!
 //!  * the source entity's class must declare the output;
-//!  * the target name must exist in the map's prefab files, and its class must accept the input.
+//!  * the target name must exist in the same prefab file, and its class must accept the input.
 //!
 //! A class that is missing from the FGDs has no valid inputs or outputs (that is how Hammer sees `prop_car_alarm`),
 //! but only when the definitions really loaded (`Defs::looks_complete`). It leaves alone `!activator`-style /
-//! wildcard / instance targets and a target that is a class name. A target that only exists in a *different* prefab file is kept too (and
-//! counted in the log), since whether Hammer resolves names across prefabs is not certain.
+//! wildcard / instance targets and a target that is a class name. A target that only exists in a *different* prefab file is dropped too: entity names
+//! are local to a prefab file and Hammer reports such a connection as invalid.
 //!
 //! Connections are DMX elements (`connectionsData` of each entity) with the string attributes `outputName`,
 //! `targetName` and `inputName`. A connection without all three is not touched. Like `probefix`, the files are
@@ -31,7 +31,7 @@ pub struct Outcome {
     pub by_reason: [usize; 3],
     /// Entity keys (`point_template`'s `Template01..16`, other target-typed keys) cleared because they name nothing.
     pub keys_cleared: usize,
-    /// Kept because the target only lives in another prefab file.
+    /// Dropped because the target only lives in another prefab file (also counted in `by_reason[2]`).
     pub cross_prefab: usize,
     /// Connections without `outputName` / `targetName` / `inputName` (schema not recognised): left alone.
     pub unrecognized: usize,
@@ -39,7 +39,7 @@ pub struct Outcome {
     pub log: Vec<String>,
 }
 
-pub const REASONS: [&str; 3] = ["output not defined on its class", "input not defined on the target's class", "target does not exist"];
+pub const REASONS: [&str; 3] = ["output not defined on its class", "input not defined on the target's class", "target does not exist in this prefab file"];
 
 struct Ent {
     props: usize,
@@ -140,8 +140,9 @@ pub fn prune_docs(docs: &mut [Option<Doc>], defs: &Defs) -> Result<(Outcome, Vec
                 } else if let Some(hits) = names.get(&target_l) {
                     let here: Vec<&(usize, String)> = hits.iter().filter(|(f, _)| *f == fi).collect();
                     if here.is_empty() {
+                        // names are local to a prefab file: Hammer reports a target that only lives in another one
                         out.cross_prefab += 1;
-                        None
+                        Some(2)
                     } else if here.iter().all(|(_, cl)| !defs.accepts_input(cl, &input_l)) {
                         Some(1)
                     } else {
@@ -395,11 +396,11 @@ mod tests {
         let d = docs[0].as_ref().unwrap();
         // relay_a: bad input on relay_b, dangling ghost, and prop_dynamic lacking `Enable` go; the rest stays
         let a = entity_els(d)[0];
-        assert_eq!(conn_targets(d, a), vec!["relay_b>Trigger", "logic_relay>Enable", "!activator>Kill", "in_audio>StartSound", "relay_b>kill"]);
+        assert_eq!(conn_targets(d, a), vec!["relay_b>Trigger", "logic_relay>Enable", "!activator>Kill", "relay_b>kill"]);
         // the alarm's undefined output goes, its universal OnUser1 stays
         assert_eq!(conn_targets(d, entity_els(d)[2]), vec!["relay_b>Enable"]);
-        assert_eq!(o.dropped, 4, "{o:?}");
-        assert_eq!(o.by_reason, [1, 2, 1]);
+        assert_eq!(o.dropped, 5, "{o:?}");
+        assert_eq!(o.by_reason, [1, 2, 2]);
         assert_eq!(o.cross_prefab, 1, "in_audio lives in the other prefab");
         let _ = e;
     }

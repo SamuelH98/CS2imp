@@ -155,25 +155,30 @@ fn cmd_clean(a: &Args) -> Result<(), String> {
     let mut v = load(input)?;
     let before = report::stats(&v);
     println!("sky: {}", v.skyname().unwrap_or_else(|| "<none>".into()));
+    let t = std::time::Instant::now();
     let rep = clean::analyze(&v, &opts);
     let removed = clean::apply(&mut v, &rep);
+    println!("  analysis: {:.1}s", t.elapsed().as_secs_f64());
     if a.sw.contains("trim") {
+        let t = std::time::Instant::now();
         let mut to = trim::TrimOptions::default();
         to.voxel = opts.voxel;
         to.margin = opts.void_depth;
         let tr = trim::run(&mut v, &to)?;
-        println!("  trim: {} brushes cut to the playable region +{:.0}u", tr.trimmed.len(), to.margin);
+        println!("  trim: {} brushes cut to the playable region +{:.0}u ({:.1}s)", tr.trimmed.len(), to.margin, t.elapsed().as_secs_f64());
         for (id, n) in tr.trimmed.iter().take(20) {
             println!("    brush {id}: {n} cut(s)");
         }
         let so = shrink::ShrinkOptions { voxel: opts.voxel, ..Default::default() };
+        let t = std::time::Instant::now();
         let sr = shrink::run(&mut v, &so)?;
-        println!("  shrink: {} of {} brushes cut down to what the playable space sees", sr.shrunk.len(), sr.brushes_seen);
+        println!("  shrink: {} of {} brushes cut down to what the playable space sees ({:.1}s)", sr.shrunk.len(), sr.brushes_seen, t.elapsed().as_secs_f64());
         for (id, pieces, cuts) in sr.shrunk.iter().take(20) {
             println!("    brush {id}: {pieces} piece(s), {cuts} cut(s)");
         }
+        let t = std::time::Instant::now();
         let r = clean::cull_faces(&mut v, opts.voxel.min(4.0))?;
-        println!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed (voxel {})", r.faces, r.removed, r.voxel);
+        println!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed (voxel {}, {:.1}s)", r.faces, r.removed, r.voxel, t.elapsed().as_secs_f64());
     }
     let after = report::stats(&v);
     report::print_report(&rep);

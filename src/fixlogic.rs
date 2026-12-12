@@ -61,8 +61,11 @@ pub const L4D_ONLY_INPUTS: &[&str] = &[
 /// carries them over as plain entities) but nothing can usefully be wired to them.
 pub const FOREIGN_PREFIXES: &[&str] = &["tf_", "dod_", "info_survivor_", "info_zombie_"];
 
+/// Classes that are baked into the map and cannot receive I/O in CS2 (Hammer: "input ... of entity ... is invalid").
+pub const UNTARGETABLE_CLASSES: &[&str] = &["prop_static"];
+
 fn foreign(class: &str) -> bool {
-    FOREIGN_PREFIXES.iter().any(|p| class.starts_with(p))
+    FOREIGN_PREFIXES.iter().any(|p| class.starts_with(p)) || UNTARGETABLE_CLASSES.contains(&class)
 }
 
 #[derive(Debug, Default)]

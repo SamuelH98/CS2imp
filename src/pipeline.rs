@@ -642,7 +642,7 @@ fn prune_prefab_io(say: &Reporter, cs2game: &Path, map: &str, dry_run: bool, add
                 say.line(format!("    e.g. {e}"));
             }
             if o.cross_prefab > 0 {
-                say.line(format!("    {} connections point into a different prefab file; kept (Hammer may still flag them)", o.cross_prefab));
+                say.line(format!("    {} of those pointed into a different prefab file (names are local to a prefab)", o.cross_prefab));
             }
             if o.unrecognized > 0 {
                 say.line(format!("    {} connections were not in the expected format and were left alone", o.unrecognized));
@@ -807,27 +807,32 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         }
     }
     if !a.skip_clean {
+        let t = std::time::Instant::now();
         let rep = clean::analyze(&vmf, &a.opts);
         clean::apply(&mut vmf, &rep);
+        say.line(format!("  cleanup analysis: {:.1}s", t.elapsed().as_secs_f64()));
         fs::write(work_dir.join(format!("{}.clean_report.txt", a.map)), report::report_text(&rep, &vmf)).map_err(|e| e.to_string())?;
         if !say.is_quiet() {
             report::print_report(&rep);
         }
         if a.trim {
             let to = crate::trim::TrimOptions { margin: a.opts.void_depth, voxel: a.opts.voxel };
+            let t0 = std::time::Instant::now();
             match crate::trim::run(&mut vmf, &to) {
-                Ok(t) => say.line(format!("  trim: {} brushes cut to the playable region", t.trimmed.len())),
+                Ok(t) => say.line(format!("  trim: {} brushes cut to the playable region ({:.1}s)", t.trimmed.len(), t0.elapsed().as_secs_f64())),
                 Err(e) => say.line(format!("  trim skipped: {e}")),
             }
             // per brush: keep only what the playable space sees (+ wall thickness), split brushes that are
             // seen in separate places, then hide whatever face is left that nothing can see
             let so = crate::shrink::ShrinkOptions { voxel: a.opts.voxel, ..Default::default() };
+            let t0 = std::time::Instant::now();
             match crate::shrink::run(&mut vmf, &so) {
-                Ok(r) => say.line(format!("  shrink: {} of {} brushes cut down to what is visible", r.shrunk.len(), r.brushes_seen)),
+                Ok(r) => say.line(format!("  shrink: {} of {} brushes cut down to what is visible ({:.1}s)", r.shrunk.len(), r.brushes_seen, t0.elapsed().as_secs_f64())),
                 Err(e) => say.line(format!("  shrink skipped: {e}")),
             }
+            let t0 = std::time::Instant::now();
             match clean::cull_faces(&mut vmf, a.opts.voxel.min(4.0)) {
-                Ok(r) => say.line(format!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed (voxel {})", r.faces, r.removed, r.voxel)),
+                Ok(r) => say.line(format!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed (voxel {}, {:.1}s)", r.faces, r.removed, r.voxel, t0.elapsed().as_secs_f64())),
                 Err(e) => say.line(format!("  face cull skipped: {e}")),
             }
         }

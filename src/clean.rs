@@ -98,6 +98,7 @@ fn tumor_pass(brushes: &[Brush], alive: &mut [bool], opts: &Options, rep: &mut R
 // Sparse chunked voxel sets: memory scales with occupied space, not with the map's bounding box,
 // so a stray brush 20k units away doesn't force a coarse grid.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -118,20 +119,79 @@ impl Hasher for Fx {
 
 pub(crate) type C3 = (i32, i32, i32);
 
-#[derive(Default)]
+/// Sparse voxel set: 32^3-cell bitset chunks in a vector, found through a hash map. Flood fills touch neighbouring cells
+/// almost always inside the chunk they just used, so the last chunk looked up is remembered (a miss is remembered too)
+/// and most lookups skip the hash.
 pub(crate) struct Cells {
-    m: HashMap<C3, Box<[u64; 512]>, BuildHasherDefault<Fx>>,
+    index: HashMap<C3, u32, BuildHasherDefault<Fx>>,
+    keys: Vec<C3>,
+    chunks: Vec<Box<[u64; 512]>>,
     count: u64,
+    /// (chunk key, chunk number or `ABSENT`) of the last lookup.
+    last: Cell<(C3, u32)>,
+}
+
+const ABSENT: u32 = u32::MAX;
+
+impl Default for Cells {
+    fn default() -> Self {
+        Cells { index: HashMap::default(), keys: vec![], chunks: vec![], count: 0, last: Cell::new(((i32::MIN, 0, 0), ABSENT)) }
+    }
 }
 
 impl Cells {
+    #[inline]
     fn loc(c: C3) -> (C3, usize, u64) {
         let local = ((c.0 & 31) | ((c.1 & 31) << 5) | ((c.2 & 31) << 10)) as usize;
         ((c.0 >> 5, c.1 >> 5, c.2 >> 5), local >> 6, 1u64 << (local & 63))
     }
+    #[inline]
+    fn chunk_of(&self, k: C3) -> u32 {
+        let (lk, li) = self.last.get();
+        if lk == k {
+            return li;
+        }
+        let i = self.index.get(&k).copied().unwrap_or(ABSENT);
+        self.last.set((k, i));
+        i
+    }
+    /// Does a chunk exist at `k`? (Chunks are only created when a cell is set, so a missing one is entirely empty.)
+    #[inline]
+    fn has_chunk(&self, k: C3) -> bool {
+        self.chunk_of(k) != ABSENT
+    }
+    /// Is any cell of the inclusive box `lo..=hi` set? Whole missing chunks are skipped and each row of 32 cells in a
+    /// chunk is tested with one mask, so a box costs a few operations instead of one lookup per cell.
+    pub(crate) fn any_in_box(&self, lo: C3, hi: C3) -> bool {
+        for kz in (lo.2 >> 5)..=(hi.2 >> 5) {
+            for ky in (lo.1 >> 5)..=(hi.1 >> 5) {
+                for kx in (lo.0 >> 5)..=(hi.0 >> 5) {
+                    let i = self.chunk_of((kx, ky, kz));
+                    if i == ABSENT {
+                        continue;
+                    }
+                    let ch = &self.chunks[i as usize];
+                    let (bx, by, bz) = (kx << 5, ky << 5, kz << 5);
+                    let (x0, x1) = (lo.0.max(bx) - bx, hi.0.min(bx + 31) - bx);
+                    let (y0, y1) = (lo.1.max(by) - by, hi.1.min(by + 31) - by);
+                    let (z0, z1) = (lo.2.max(bz) - bz, hi.2.min(bz + 31) - bz);
+                    let mask = ((1u64 << (x1 - x0 + 1)) - 1) << x0;
+                    for z in z0..=z1 {
+                        for y in y0..=y1 {
+                            let local = ((y << 5) | (z << 10)) as usize;
+                            if (ch[local >> 6] >> (local & 63)) & mask != 0 {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
     /// Visit every set cell.
     pub(crate) fn for_each(&self, mut f: impl FnMut(C3)) {
-        for (k, ch) in &self.m {
+        for (k, ch) in self.keys.iter().zip(&self.chunks) {
             for (wi, word) in ch.iter().enumerate() {
                 let mut w = *word;
                 while w != 0 {
@@ -147,14 +207,30 @@ impl Cells {
             }
         }
     }
+    #[inline]
     pub(crate) fn get(&self, c: C3) -> bool {
         let (k, w, m) = Self::loc(c);
-        self.m.get(&k).map_or(false, |ch| ch[w] & m != 0)
+        match self.chunk_of(k) {
+            ABSENT => false,
+            i => self.chunks[i as usize][w] & m != 0,
+        }
     }
     /// Returns true if the cell was newly set.
+    #[inline]
     fn set(&mut self, c: C3) -> bool {
         let (k, w, m) = Self::loc(c);
-        let ch = self.m.entry(k).or_insert_with(|| Box::new([0u64; 512]));
+        let i = match self.chunk_of(k) {
+            ABSENT => {
+                let i = self.chunks.len() as u32;
+                self.chunks.push(Box::new([0u64; 512]));
+                self.keys.push(k);
+                self.index.insert(k, i);
+                self.last.set((k, i));
+                i
+            }
+            i => i,
+        };
+        let ch = &mut self.chunks[i as usize];
         if ch[w] & m != 0 {
             false
         } else {
@@ -361,6 +437,265 @@ fn flood_pocket(grid: &Grid, solid: &Cells, seed: C3) -> Result<Vec<C3>, Vec<C3>
     Ok(list)
 }
 
+/// 32 cells of one x-row as a `u32` (bit x), rows indexed `y | z << 5`.
+type Rows = [u32; 1024];
+
+fn to_rows(ch: &[u64; 512]) -> Rows {
+    let mut r = [0u32; 1024];
+    for (i, w) in ch.iter().enumerate() {
+        r[2 * i] = *w as u32;
+        r[2 * i + 1] = (*w >> 32) as u32;
+    }
+    r
+}
+
+fn from_rows(r: &Rows, ch: &mut [u64; 512]) {
+    for i in 0..512 {
+        ch[i] = r[2 * i] as u64 | (r[2 * i + 1] as u64) << 32;
+    }
+}
+
+/// Spread `g` towards higher bits through the set bits of `p` (Kogge-Stone occluded fill); `g` must be inside `p`.
+#[inline]
+fn spread_up(mut g: u32, mut p: u32) -> u32 {
+    g |= p & (g << 1);
+    p &= p << 1;
+    g |= p & (g << 2);
+    p &= p << 2;
+    g |= p & (g << 4);
+    p &= p << 4;
+    g |= p & (g << 8);
+    p &= p << 8;
+    g | (p & (g << 16))
+}
+
+#[inline]
+fn spread_down(mut g: u32, mut p: u32) -> u32 {
+    g |= p & (g >> 1);
+    p &= p >> 1;
+    g |= p & (g >> 2);
+    p &= p >> 2;
+    g |= p & (g >> 4);
+    p &= p >> 4;
+    g |= p & (g >> 8);
+    p &= p >> 8;
+    g | (p & (g >> 16))
+}
+
+/// Row `i` of an optional chunk (a missing chunk is all zeros).
+#[inline]
+fn row_of(ch: Option<&[u64; 512]>, i: usize) -> u32 {
+    ch.map_or(0, |c| (c[i >> 1] >> ((i & 1) * 32)) as u32)
+}
+
+impl Cells {
+    fn chunk(&self, k: C3) -> Option<&[u64; 512]> {
+        match self.chunk_of(k) {
+            ABSENT => None,
+            i => Some(&self.chunks[i as usize]),
+        }
+    }
+    fn chunk_index_or_create(&mut self, k: C3) -> usize {
+        match self.chunk_of(k) {
+            ABSENT => {
+                let i = self.chunks.len() as u32;
+                self.chunks.push(Box::new([0u64; 512]));
+                self.keys.push(k);
+                self.index.insert(k, i);
+                self.last.set((k, i));
+                i as usize
+            }
+            i => i as usize,
+        }
+    }
+}
+
+/// The first cell of chunk `k` (rows `a`) that lies outside the grid's interior, if any.
+fn first_non_interior(g: &Grid, k: C3, a: &Rows) -> Option<C3> {
+    let base = (k.0 << 5, k.1 << 5, k.2 << 5);
+    let (xlo, xhi) = ((1 - base.0).clamp(0, 32), (g.n.0 - 1 - base.0).clamp(0, 32)); // interior x are [xlo, xhi)
+    let xmask: u32 = if xhi <= xlo { 0 } else { (((1u64 << xhi) - 1) as u32) & !(((1u64 << xlo) - 1) as u32) };
+    for z in 0..32usize {
+        for y in 0..32usize {
+            let r = a[y | (z << 5)];
+            if r == 0 {
+                continue;
+            }
+            let (cy, cz) = (base.1 + y as i32, base.2 + z as i32);
+            let row_ok = cy > 0 && cy + 1 < g.n.1 && cz > 0 && cz + 1 < g.n.2;
+            let bad = if row_ok { r & !xmask } else { r };
+            if bad != 0 {
+                return Some((base.0 + bad.trailing_zeros() as i32, cy, cz));
+            }
+        }
+    }
+    None
+}
+
+/// Flood air from the cells already set in `air` (listed in `seeds`) through every non-solid cell, 32^3 cells at a
+/// time with bit operations. Fails when air reaches a cell outside the grid's interior (a leak) or the size cap.
+/// `frontier` receives the air cells that touch a solid cell.
+fn flood_chunks(grid: &Grid, solid: &Cells, air: &mut Cells, seeds: &[C3], frontier: &mut Vec<C3>) -> Result<(), String> {
+    let key_of = |c: C3| (c.0 >> 5, c.1 >> 5, c.2 >> 5);
+    let mut queued: std::collections::HashSet<C3, BuildHasherDefault<Fx>> = Default::default();
+    let mut work: Vec<C3> = Vec::new();
+    for &c in seeds {
+        if queued.insert(key_of(c)) {
+            work.push(key_of(c));
+        }
+    }
+    const NB: [C3; 6] = [(-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)];
+    while let Some(k) = work.pop() {
+        queued.remove(&k);
+        let ai = air.chunk_index_or_create(k);
+        let mut a = to_rows(&air.chunks[ai]);
+        let p: Rows = match solid.chunk(k) {
+            Some(s) => {
+                let mut r = to_rows(s);
+                r.iter_mut().for_each(|x| *x = !*x);
+                r
+            }
+            None => [!0u32; 1024],
+        };
+        let before: u32 = a.iter().map(|x| x.count_ones()).sum();
+        // sweep until nothing changes (forward then backward so a bend in either direction is picked up quickly)
+        loop {
+            let mut changed = false;
+            for pass in 0..2 {
+                for step in 0..1024usize {
+                    let i = if pass == 0 { step } else { 1023 - step };
+                    let (y, z) = (i & 31, i >> 5);
+                    let mut nb = 0u32;
+                    if y > 0 { nb |= a[i - 1]; }
+                    if y < 31 { nb |= a[i + 1]; }
+                    if z > 0 { nb |= a[i - 32]; }
+                    if z < 31 { nb |= a[i + 32]; }
+                    let g = (a[i] | (nb & p[i])) & p[i];
+                    if g == a[i] && nb & p[i] == 0 && g == 0 {
+                        continue;
+                    }
+                    let r = spread_up(g, p[i]) | spread_down(g, p[i]);
+                    if r != a[i] {
+                        a[i] = r;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let after: u32 = a.iter().map(|x| x.count_ones()).sum();
+        let grew = after != before;
+        if grew {
+            air.count += (after - before) as u64;
+            from_rows(&a, &mut air.chunks[ai]);
+            if let Some(c) = first_non_interior(grid, k, &a) {
+                let pt = grid.center(c);
+                return Err(format!(
+                    "the space is not sealed (the flood fill escaped the map near {:.0} {:.0} {:.0}). Fix the leak or add skybox brushes and re-run.",
+                    pt.x, pt.y, pt.z
+                ));
+            }
+            if air.count > AIR_CAP {
+                return Err("flood fill exceeded the size cap (probably a leak).".into());
+            }
+        }
+        // hand the faces over to the six neighbouring chunks (also on the first visit, when only seeds were set)
+        for d in NB {
+            let nk = (k.0 + d.0, k.1 + d.1, k.2 + d.2);
+            let ns = solid.chunk(nk);
+            // rows to read here, and the matching rows in the neighbour, as (mine, theirs, bit-shift)
+            let mut pushed: Vec<(usize, u32)> = Vec::new(); // (row in neighbour, bits to add)
+            match (d.0, d.1, d.2) {
+                (-1, 0, 0) | (1, 0, 0) => {
+                    for i in 0..1024usize {
+                        let (mine, theirs) = if d.0 < 0 { (a[i] & 1, 1u32 << 31) } else { (a[i] >> 31, 1u32) };
+                        if mine != 0 && row_of(ns, i) & theirs == 0 {
+                            pushed.push((i, theirs));
+                        }
+                    }
+                }
+                (0, dy, 0) => {
+                    for z in 0..32usize {
+                        let (mi, ti) = if dy < 0 { (z << 5, (z << 5) | 31) } else { ((z << 5) | 31, z << 5) };
+                        let add = a[mi] & !row_of(ns, ti);
+                        if add != 0 {
+                            pushed.push((ti, add));
+                        }
+                    }
+                }
+                _ => {
+                    for y in 0..32usize {
+                        let (mi, ti) = if d.2 < 0 { (y, y | (31 << 5)) } else { (y | (31 << 5), y) };
+                        let add = a[mi] & !row_of(ns, ti);
+                        if add != 0 {
+                            pushed.push((ti, add));
+                        }
+                    }
+                }
+            }
+            if pushed.is_empty() {
+                continue;
+            }
+            let ni = air.chunk_index_or_create(nk);
+            let mut gained = 0u32;
+            for (row, bits) in pushed {
+                let cur = (air.chunks[ni][row >> 1] >> ((row & 1) * 32)) as u32;
+                let add = bits & !cur;
+                if add != 0 {
+                    air.chunks[ni][row >> 1] |= (add as u64) << ((row & 1) * 32);
+                    gained += add.count_ones();
+                }
+            }
+            if gained > 0 {
+                air.count += gained as u64;
+                if queued.insert(nk) {
+                    work.push(nk);
+                }
+            }
+        }
+    }
+
+    // frontier: air cells with a solid cell in any of their six neighbours
+    let keys: Vec<C3> = air.keys.clone();
+    for k in keys {
+        let Some(ach) = air.chunk(k) else { continue };
+        let a = to_rows(ach);
+        let s_self = solid.chunk(k);
+        if s_self.is_none() && NB.iter().all(|d| solid.chunk((k.0 + d.0, k.1 + d.1, k.2 + d.2)).is_none()) {
+            continue;
+        }
+        let (smx, spx, smy, spy, smz, spz) = (
+            solid.chunk((k.0 - 1, k.1, k.2)),
+            solid.chunk((k.0 + 1, k.1, k.2)),
+            solid.chunk((k.0, k.1 - 1, k.2)),
+            solid.chunk((k.0, k.1 + 1, k.2)),
+            solid.chunk((k.0, k.1, k.2 - 1)),
+            solid.chunk((k.0, k.1, k.2 + 1)),
+        );
+        for i in 0..1024usize {
+            if a[i] == 0 {
+                continue;
+            }
+            let (y, z) = (i & 31, i >> 5);
+            let s = row_of(s_self, i);
+            let mut t = (s << 1) | (s >> 1) | (row_of(smx, i) >> 31) | ((row_of(spx, i) & 1) << 31);
+            t |= if y > 0 { row_of(s_self, i - 1) } else { row_of(smy, i + 31) };
+            t |= if y < 31 { row_of(s_self, i + 1) } else { row_of(spy, i - 31) };
+            t |= if z > 0 { row_of(s_self, i - 32) } else { row_of(smz, i + 992) };
+            t |= if z < 31 { row_of(s_self, i + 32) } else { row_of(spz, i - 992) };
+            let mut bits = a[i] & t;
+            while bits != 0 {
+                let x = bits.trailing_zeros() as i32;
+                bits &= bits - 1;
+                frontier.push(((k.0 << 5) + x, (k.1 << 5) + y as i32, (k.2 << 5) + z as i32));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Like `build_fill`, plus:
 ///  * `extra` seeds (lights, props, cubemaps...) that each get their own flood. A pocket that is sealed
 ///    joins the playable air (so areas reached by triggers, pushes or drops are not mistaken for void);
@@ -437,32 +772,9 @@ pub(crate) fn build_fill_ex(
         return Err("every seed point was inside solid geometry".into());
     }
 
-    // flood fill; frontier = air cells touching solid
+    // flood fill (bitset, one 32^3 chunk at a time); frontier = air cells touching solid
     let mut frontier: Vec<C3> = Vec::new();
-    while let Some(c) = stack.pop() {
-        if !grid.interior(c) {
-            let p = grid.center(c);
-            return Err(format!(
-                "the space is not sealed (the flood fill escaped the map near {:.0} {:.0} {:.0}). Fix the leak or add skybox brushes and re-run.",
-                p.x, p.y, p.z
-            ));
-        }
-        if air.count > AIR_CAP {
-            return Err("flood fill exceeded the size cap (probably a leak).".into());
-        }
-        let mut edge = false;
-        for d in DIRS {
-            let nb = (c.0 + d.0, c.1 + d.1, c.2 + d.2);
-            if solid.get(nb) {
-                edge = true;
-            } else if air.set(nb) {
-                stack.push(nb);
-            }
-        }
-        if edge {
-            frontier.push(c);
-        }
-    }
+    flood_chunks(&grid, &solid, &mut air, &stack, &mut frontier)?;
 
     // extra seeds: each one may add a sealed pocket the first fill could not reach
     let (mut accepted, mut rejected_n) = (0usize, 0usize);
@@ -756,14 +1068,8 @@ pub(crate) fn face_hidden(fill: &Fill, index: &Index, brushes: &[Brush], alive: 
                 return false;
             }
         }
-        for dz in -reach..=reach {
-            for dy in -reach..=reach {
-                for dx in -reach..=reach {
-                    if fill.air.get((c.0 + dx, c.1 + dy, c.2 + dz)) {
-                        return false;
-                    }
-                }
-            }
+        if fill.air.any_in_box((c.0 - reach, c.1 - reach, c.2 - reach), (c.0 + reach, c.1 + reach, c.2 + reach)) {
+            return false;
         }
     }
     true
@@ -867,6 +1173,26 @@ mod tests {
             .output()
             .expect("python3 needed for this test");
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn any_in_box_agrees_with_cell_by_cell_lookup() {
+        let mut c = Cells::default();
+        let pts = [(0, 0, 0), (31, 31, 31), (32, 0, 5), (-1, -1, -1), (-33, 70, 12), (100, -40, 3), (7, 8, 9)];
+        for p in pts {
+            c.set(p);
+        }
+        for (lo, hi) in [((-3, -3, -3), (3, 3, 3)), ((30, 30, 30), (33, 33, 33)), ((-40, 60, 10), (-30, 80, 14)), ((8, 8, 8), (20, 20, 20)), ((90, -50, 0), (110, -30, 8)), ((200, 200, 200), (210, 210, 210)), ((5, 5, 5), (7, 8, 9))] {
+            let mut want = false;
+            for x in lo.0..=hi.0 {
+                for y in lo.1..=hi.1 {
+                    for z in lo.2..=hi.2 {
+                        want |= c.get((x, y, z));
+                    }
+                }
+            }
+            assert_eq!(c.any_in_box(lo, hi), want, "{lo:?}..{hi:?}");
+        }
     }
 
     #[test]
