@@ -157,7 +157,8 @@ pub fn prune_docs(docs: &mut [Option<Doc>], defs: &Defs) -> Result<(Outcome, Vec
                         // names are local to a prefab file: Hammer reports a target that only lives in another one
                         out.cross_prefab += 1;
                         Some(2)
-                    } else if here.iter().all(|(_, cl)| !defs.accepts_input(cl, &input_l)) {
+                    } else if here.iter().any(|(_, cl)| !defs.accepts_input(cl, &input_l)) {
+                        // Hammer checks the input against every entity of that name: one that rejects it is enough
                         Some(1)
                     } else {
                         // valid: make sure it is spelled exactly like the entity it reaches
@@ -446,6 +447,22 @@ mod tests {
         assert_eq!(o.by_reason, [1, 2, 2]);
         assert_eq!(o.cross_prefab, 1, "in_audio lives in the other prefab");
         let _ = e;
+    }
+
+    #[test]
+    fn a_name_shared_by_entities_must_be_accepted_by_all_of_them() {
+        let mut d = Doc::read(GAMEPLAY).unwrap();
+        let e = entity_els(&d);
+        make_entity(&mut d, e[0], "logic_relay", "relay");
+        make_entity(&mut d, e[1], "logic_relay", "twin");
+        make_entity(&mut d, e[2], "prop_dynamic", "twin");
+        connect(&mut d, e[0], "OnTrigger", "twin", "Enable"); // logic_relay has it, prop_dynamic does not
+        connect(&mut d, e[0], "OnTrigger", "twin", "Kill");
+        let mut docs = vec![Some(d)];
+        let (o, _) = prune_docs(&mut docs, &defs()).unwrap();
+        assert_eq!(o.by_reason, [0, 1, 0], "{o:?}");
+        let d = docs[0].as_ref().unwrap();
+        assert_eq!(conn_targets(d, entity_els(d)[0]), vec!["twin>Kill"]);
     }
 
     #[test]
