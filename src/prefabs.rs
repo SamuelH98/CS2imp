@@ -51,9 +51,16 @@ pub struct Tidy {
 }
 
 impl Tidy {
-    /// What the window starts with: everything except dust clouds.
+    /// What the command line tidies by default: everything except dust clouds.
     pub fn standard() -> Tidy {
         Tidy { sounds: true, lights: true, environment: true, probes: true, dust: false }
+    }
+
+    /// What the window starts with: like [`Tidy::standard`], but omni lights stay where they are until the user
+    /// ticks them (the command line is unchanged and still moves them).
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn window_default() -> Tidy {
+        Tidy { lights: false, ..Tidy::standard() }
     }
 
     pub fn sounds_only() -> Tidy {
@@ -1303,5 +1310,17 @@ mod tests {
         assert_eq!(dust.target("light_omni2"), None);
         assert!(!Tidy::default().any());
         assert!(all.only_groups(&Tidy::default().groups()).is_empty());
+    }
+
+    #[test]
+    fn the_window_starts_with_omni_lights_off() {
+        let w = Tidy::window_default();
+        assert!(!w.lights, "omni lights -> lighting is opt-in in the window");
+        assert!(w.sounds && w.environment && w.probes && !w.dust);
+        let r = Routes::parse(DEFAULT_ROUTES).unwrap().only_groups(&w.groups());
+        assert_eq!(r.target("light_omni2"), None);
+        assert_eq!(r.target("point_soundevent"), Some("audio"));
+        // the command line default is untouched
+        assert!(Tidy::standard().lights);
     }
 }

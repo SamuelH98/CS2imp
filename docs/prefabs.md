@@ -52,7 +52,7 @@ cs2imp prefabs <prefab dir> --map <map> --restore     # put the backups back
 
 | Where | How |
 |---|---|
-| Window | **Tidy prefabs** list: one checkbox each for sounds, omni lights, sky and fog, light probes and `func_dustcloud` (dust clouds off by default) |
+| Window | **Tidy prefabs** list: one switch each for sounds, omni lights, sky and fog, light probes and `func_dustcloud`. Omni lights and dust clouds start switched off |
 | `convert` | on by default; `--no-tidy-prefabs`, `--tidy-dust` |
 | `import` | `--tidy-prefabs`, or the older `--move-sound-to-audio-prefab` / `--organize-prefabs` |
 | Standalone | `cs2imp prefabs ...` with `--extended`, `--prefab-routes`, `--dry-run`, `--restore` |
