@@ -327,7 +327,7 @@ fn remap_attr(a: &Attr, src: &Doc, dst: &mut Doc, new_index: &HashMap<usize, i32
         Name::Idx(i) => Name::Idx(dst.intern(&src.string(*i).to_vec())),
         n => n.clone(),
     };
-    let mut map1 = |s: &Scalar, dst: &mut Doc| -> Result<Scalar, String> {
+    let map1 = |s: &Scalar, dst: &mut Doc| -> Result<Scalar, String> {
         Ok(match s {
             Scalar::StrIdx(i) => Scalar::StrIdx(dst.intern(&src.string(*i).to_vec())),
             Scalar::Element(i) if *i >= 0 => Scalar::Element(new_index.get(&(*i as usize)).copied().ok_or("an element outside the moved subtree is referenced")?),
@@ -413,6 +413,53 @@ pub fn check(d: &Doc) -> Result<usize, String> {
     Ok(seen.iter().filter(|s| !**s).count())
 }
 
+/// Name-based wiring of one prefab file, indexed once so each candidate entity is checked without rescanning the file.
+/// Entity names are local to a prefab file, so an entity whose name is wired to or from entities that would stay
+/// behind must not move: the connection would become an Invalid Output / Invalid Target in Hammer.
+struct IoIndex {
+    /// lower-case target name -> connection elements aimed at it
+    incoming: HashMap<String, Vec<usize>>,
+    /// lower-case entity name -> the entities (their element index) carrying it
+    owners: HashMap<String, Vec<usize>>,
+}
+
+impl IoIndex {
+    fn new(src: &Doc) -> IoIndex {
+        let mut incoming: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut owners: HashMap<String, Vec<usize>> = HashMap::new();
+        for i in 0..src.elements.len() {
+            if src.attr_str(i, "outputName").is_some() {
+                if let Some(t) = src.attr_str(i, "targetName") {
+                    let t = t.trim().to_ascii_lowercase();
+                    if !t.is_empty() {
+                        incoming.entry(t).or_default().push(i);
+                    }
+                }
+            }
+            if let Some(p) = src.attr_el(i, "entity_properties") {
+                if let Some(n) = src.attr_str(p, "targetname").filter(|n| !n.is_empty()) {
+                    owners.entry(n.to_ascii_lowercase()).or_default().push(i);
+                }
+            }
+        }
+        IoIndex { incoming, owners }
+    }
+
+    fn link(&self, src: &Doc, c: usize, inset: &HashSet<usize>) -> Option<String> {
+        let mine = src.attr_el(c, "entity_properties").and_then(|p| src.attr_str(p, "targetname")).unwrap_or_default().to_ascii_lowercase();
+        if !mine.is_empty() && self.incoming.get(&mine).map_or(false, |v| v.iter().any(|i| !inset.contains(i))) {
+            return Some(format!("`{mine}` is the target of connections from entities that stay"));
+        }
+        for conn in src.attr_els(c, "connectionsData") {
+            let Some(t) = src.attr_str(conn, "targetName").map(|t| t.trim().to_ascii_lowercase()) else { continue };
+            if t != mine && self.owners.get(&t).map_or(false, |v| v.iter().any(|i| !inset.contains(i))) {
+                return Some(format!("it connects to `{t}`, which stays in the source prefab"));
+            }
+        }
+        None
+    }
+}
+
 /// Move every direct child entity of `src`'s world whose class satisfies `want` (with its whole subtree)
 /// into `dst`'s world. Entities whose subtree is shared with the rest of the file are left alone and reported.
 pub fn move_entities(src: &mut Doc, dst: &mut Doc, want: &dyn Fn(&str) -> bool) -> Result<MoveStats, String> {
@@ -429,6 +476,7 @@ pub fn move_entities(src: &mut Doc, dst: &mut Doc, want: &dyn Fn(&str) -> bool) 
     }
     let src_ref_ids: HashMap<u64, usize> = (0..src.elements.len()).filter_map(|i| src.attr_u64(i, "referenceID").filter(|&r| r != 0).map(|r| (r, i))).collect();
 
+    let io = IoIndex::new(src);
     let mut picked: Vec<(usize, Vec<usize>)> = vec![];
     let mut claimed: HashSet<usize> = HashSet::new();
     for c in src.attr_els(sw, "children") {
@@ -484,6 +532,9 @@ pub fn move_entities(src: &mut Doc, dst: &mut Doc, want: &dyn Fn(&str) -> bool) 
                     }
                 }
             }
+        }
+        if why.is_none() {
+            why = io.link(src, c, &inset);
         }
         match why {
             Some(w) => stats.skipped.push(format!("{label}: left in place, {w}")),
@@ -962,6 +1013,38 @@ mod tests {
         assert_eq!(a.attr_str(p, "soundName").as_deref(), Some("kz_redemption_csgo.ambient_1"));
         assert_eq!(a.attr_str(p, "startOnSpawn").as_deref(), Some("0"));
         assert_eq!(a.attr_u64(ent, "referenceID"), Some(u64::from_le_bytes([0x29, 0xe4, 0xfb, 0x1c, 0x48, 0x7b, 0xcc, 0xff])));
+    }
+
+    #[test]
+    fn entities_wired_to_ones_that_stay_are_left_in_place() {
+        let mut src = Doc::read(GAMEPLAY).unwrap();
+        let mut dst = Doc::read(AUDIO).unwrap();
+        let w = world_of(&src).unwrap();
+        let kids = src.attr_els(w, "children");
+        let snd = *kids.iter().find(|&&k| entity_class(&src, k).as_deref() == Some("point_soundevent")).expect("sample has a point_soundevent");
+        let p = src.attr_el(snd, "entity_properties").unwrap();
+        let ni = src.intern(b"snd_wired");
+        src.attr_mut(p, "targetname").unwrap().value = Value::One(Scalar::StrIdx(ni));
+        // give a staying entity a connection element aimed at it
+        let other = *kids.iter().find(|&&k| entity_class(&src, k).as_deref() != Some("point_soundevent")).unwrap();
+        let cls = src.intern(b"DmElement");
+        let nm = src.intern(b"");
+        let mut attrs = vec![];
+        for (k, v) in [("outputName", "OnTrigger"), ("targetName", "snd_wired"), ("inputName", "StartSound")] {
+            let (a, b) = (src.intern(k.as_bytes()), src.intern(v.as_bytes()));
+            attrs.push(Attr { name: Name::Idx(a), ty: 5, value: Value::One(Scalar::StrIdx(b)) });
+        }
+        let mut guid = [0u8; 16];
+        guid[0] = 0xAB;
+        src.elements.push(Element { class: cls, name: nm, guid, attrs });
+        let idx = (src.elements.len() - 1) as i32;
+        if let Some(a) = src.attr_mut(other, "connectionsData") {
+            if let Value::Many(v) = &mut a.value {
+                v.push(Scalar::Element(idx));
+            }
+        }
+        let st = move_entities(&mut src, &mut dst, &|c| c == "point_soundevent").unwrap();
+        assert!(st.moved.is_empty() && st.skipped.iter().any(|s| s.contains("snd_wired")), "{st:?}");
     }
 
     #[test]

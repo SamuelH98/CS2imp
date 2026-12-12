@@ -213,7 +213,7 @@ pub fn find_replacement(files: &Cs2Files, addon_content: &Path, missing: &str) -
     None
 }
 
-const STAND_IN: &str = "// cs2imp: stand-in for a material that could not be converted or found in CS2. Replace it with the real one.\nLayer0\n{\n\tshader \"csgo_environment.vfx\"\n\tTextureColor \"[0.500000 0.500000 0.500000 0.000000]\"\n}\n";
+pub(crate) const STAND_IN: &str = "// cs2imp: stand-in for a material that could not be converted or found in CS2. Replace it with the real one.\nLayer0\n{\n\tshader \"csgo_environment.vfx\"\n\tTextureColor \"[0.500000 0.500000 0.500000 0.000000]\"\n}\n";
 
 #[derive(Debug, Default)]
 pub struct Outcome {

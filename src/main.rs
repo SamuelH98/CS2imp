@@ -10,6 +10,7 @@ mod dmx;
 mod fgd;
 mod fixlogic;
 mod fixmat;
+mod fixmdl;
 mod games;
 mod geom;
 #[cfg(feature = "gui")]
@@ -18,6 +19,8 @@ mod inspect;
 mod ioprune;
 mod job;
 mod kv;
+// KV3 reader/writer for the planned .pcf -> .vpcf conversion (see README, Limits); tested but not wired in yet
+#[allow(dead_code)]
 mod kv3;
 mod lighting;
 mod pipeline;

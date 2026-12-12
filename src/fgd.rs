@@ -8,20 +8,33 @@
 //! The parser is deliberately forgiving: it skips every directive and every key it does not understand, and an
 //! unknown class is reported as *unknown* (not as "has no inputs"), so callers never act on a class we could not read.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::rc::Rc;
 
 #[derive(Default, Debug, Clone)]
 struct Class {
     bases: Vec<String>,
     inputs: HashSet<String>,
     outputs: HashSet<String>,
+    /// Keys whose value names another entity (`target_destination`, `target_source`, `target_name_or_class`).
+    targets: HashSet<String>,
+}
+
+/// A class with its whole `base()` chain folded in (computed once per class, see [`Defs::flat`]).
+#[derive(Default, Debug)]
+struct Flat {
+    inputs: HashSet<String>,
+    outputs: HashSet<String>,
+    targets: HashSet<String>,
 }
 
 #[derive(Default, Debug, Clone)]
 pub struct Defs {
     classes: HashMap<String, Class>,
+    flat: RefCell<HashMap<String, Rc<Flat>>>,
 }
 
 /// Inputs every entity accepts in Source 2 (declared on `Targetname` in the FGDs, listed again so a class whose
@@ -128,6 +141,7 @@ impl Defs {
 
     /// Add the definitions in `src`. A class defined twice (different files) is merged.
     pub fn parse(&mut self, src: &str) {
+        self.flat.get_mut().clear();
         let t = lex(src);
         let mut i = 0;
         while i < t.len() {
@@ -208,6 +222,13 @@ impl Defs {
                 Tok::Sym(']') => depth = depth.saturating_sub(1),
                 Tok::Word(w) if depth == 1 => {
                     let w = w.to_ascii_lowercase();
+                    // `keyname(target_destination) : "Title" : ...` (not the name after `input` / `output`)
+                    if let (Some(Tok::Sym('(')), Some(Tok::Word(ty)), Some(Tok::Sym(')'))) = (t.get(j + 1), t.get(j + 2), t.get(j + 3)) {
+                        let prev_decl = j > 0 && matches!(&t[j - 1], Tok::Word(p) if p.eq_ignore_ascii_case("input") || p.eq_ignore_ascii_case("output"));
+                        if !prev_decl && matches!(ty.to_ascii_lowercase().as_str(), "target_destination" | "target_source" | "target_name_or_class") {
+                            class.targets.insert(w.clone());
+                        }
+                    }
                     if (w == "input" || w == "output") && matches!(t.get(j + 1), Some(Tok::Word(_))) && matches!(t.get(j + 2), Some(Tok::Sym('('))) {
                         if let Some(Tok::Word(n)) = t.get(j + 1) {
                             let n = n.to_ascii_lowercase();
@@ -243,21 +264,67 @@ impl Defs {
             }
         }
         if defs.is_empty() {
+            // Not directly in core/ or csgo/: look a little deeper (never the Source 1 FGDs under import_scripts).
+            fn walk(dir: &Path, depth: u32, out: &mut Vec<std::path::PathBuf>) {
+                let Ok(rd) = fs::read_dir(dir) else { return };
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        if depth > 0 && !p.file_name().map_or(false, |n| n.eq_ignore_ascii_case("import_scripts")) {
+                            walk(&p, depth - 1, out);
+                        }
+                    } else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("fgd")) {
+                        out.push(p);
+                    }
+                }
+            }
+            let mut paths = vec![];
+            for dir in ["core", "csgo"] {
+                walk(&cs2game.join(dir), 3, &mut paths);
+            }
+            paths.sort();
+            for p in paths {
+                if let Ok(bytes) = fs::read(&p) {
+                    defs.parse(&String::from_utf8_lossy(&bytes));
+                    files.push(p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                }
+            }
+        }
+        if defs.is_empty() {
             return Err(format!("no entity definitions (*.fgd) found in {}/core or {}/csgo", cs2game.display(), cs2game.display()));
         }
         Ok((defs, files))
     }
 
-    fn collect(&self, class: &str, input: bool, seen: &mut HashSet<String>, out: &mut HashSet<String>) {
+    fn collect(&self, class: &str, seen: &mut HashSet<String>, out: &mut Flat) {
         if !seen.insert(class.to_string()) {
             return;
         }
         if let Some(c) = self.classes.get(class) {
-            out.extend(if input { &c.inputs } else { &c.outputs }.iter().cloned());
+            out.inputs.extend(c.inputs.iter().cloned());
+            out.outputs.extend(c.outputs.iter().cloned());
+            out.targets.extend(c.targets.iter().cloned());
             for b in &c.bases {
-                self.collect(b, input, seen, out);
+                self.collect(b, seen, out);
             }
         }
+    }
+
+    /// The class's inputs, outputs and target keys with everything inherited, cached per class.
+    fn flat(&self, class: &str) -> Rc<Flat> {
+        if let Some(f) = self.flat.borrow().get(class) {
+            return f.clone();
+        }
+        let mut f = Flat::default();
+        self.collect(class, &mut HashSet::new(), &mut f);
+        let f = Rc::new(f);
+        self.flat.borrow_mut().insert(class.to_string(), f.clone());
+        f
+    }
+
+    /// Is `key` of `class` declared as holding the name of another entity? False for an unknown class.
+    pub fn is_target_key(&self, class: &str, key: &str) -> bool {
+        self.flat(&class.to_ascii_lowercase()).targets.contains(&key.to_ascii_lowercase())
     }
 
     /// Hammer judges a connection against these definitions, so a class that is missing from them has no valid
@@ -292,11 +359,13 @@ impl Defs {
     }
 
     /// `None` when the class is not in the definitions (we cannot judge), else whether it accepts `input`.
+    #[allow(dead_code)]
     pub fn has_input(&self, class: &str, input: &str) -> Option<bool> {
         self.has(class, input, true)
     }
 
     /// `None` when the class is not in the definitions, else whether it declares `output`.
+    #[allow(dead_code)]
     pub fn has_output(&self, class: &str, output: &str) -> Option<bool> {
         self.has(class, output, false)
     }
@@ -310,9 +379,8 @@ impl Defs {
         if (if input { UNIVERSAL_INPUTS } else { UNIVERSAL_OUTPUTS }).contains(&name.as_str()) {
             return Some(true);
         }
-        let mut all = HashSet::new();
-        self.collect(&class, input, &mut HashSet::new(), &mut all);
-        Some(all.contains(&name))
+        let f = self.flat(&class);
+        Some(if input { f.inputs.contains(&name) } else { f.outputs.contains(&name) })
     }
 }
 
@@ -435,6 +503,14 @@ mod tests {
         d.parse("@BaseClass base(B) = A [ input X(void) ]\n@BaseClass base(A) = B [ input Y(void) ]");
         assert_eq!(d.has_input("a", "y"), Some(true));
         assert_eq!(d.has_input("b", "x"), Some(true));
+    }
+
+    #[test]
+    fn target_typed_keys_are_recorded_through_bases() {
+        let mut d = Defs::default();
+        d.parse("@BaseClass = Parentable [ parentname(target_destination) : \"Parent\" ]\n@PointClass base(Parentable) = thing [ filtername(filterclass) : \"f\" target(target_name_or_class) : \"t\" input Foo(void) ]");
+        assert!(d.is_target_key("thing", "ParentName") && d.is_target_key("thing", "target"));
+        assert!(!d.is_target_key("thing", "filtername") && !d.is_target_key("thing", "foo") && !d.is_target_key("nope", "target"));
     }
 
     #[test]

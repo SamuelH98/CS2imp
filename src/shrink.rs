@@ -95,7 +95,7 @@ fn segments(cells: &[C3], axis: usize, o: f64, s: f64, margin: f64) -> Vec<(f64,
     let mut out: Vec<(f64, f64)> = Vec::new();
     let mut start = coords[0];
     let mut prev = coords[0];
-    let mut flush = |a: i32, b: i32, out: &mut Vec<(f64, f64)>| {
+    let flush = |a: i32, b: i32, out: &mut Vec<(f64, f64)>| {
         out.push((o + a as f64 * s - margin, o + (b + 1) as f64 * s + margin));
     };
     for &c in &coords[1..] {

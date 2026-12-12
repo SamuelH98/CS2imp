@@ -17,7 +17,7 @@
 //! `targetName` and `inputName`. A connection without all three is not touched. Like `probefix`, the files are
 //! verified before anything is written and the importer's originals are kept as `*.cs2imp_bak`.
 
-use crate::dmx::{Doc, Scalar, Value};
+use crate::dmx::{Doc, Name, Scalar, Value};
 use crate::fgd::Defs;
 use crate::prefabs::{bump_element_refs, check, find_prefab, write_vmap_safely, PREFABS};
 use std::collections::{HashMap, HashSet};
@@ -29,6 +29,8 @@ pub struct Outcome {
     /// Connections removed.
     pub dropped: usize,
     pub by_reason: [usize; 3],
+    /// Entity keys (`point_template`'s `Template01..16`, other target-typed keys) cleared because they name nothing.
+    pub keys_cleared: usize,
     /// Kept because the target only lives in another prefab file.
     pub cross_prefab: usize,
     /// Connections without `outputName` / `targetName` / `inputName` (schema not recognised): left alone.
@@ -40,6 +42,7 @@ pub struct Outcome {
 pub const REASONS: [&str; 3] = ["output not defined on its class", "input not defined on the target's class", "target does not exist"];
 
 struct Ent {
+    props: usize,
     class: String,
     name: String,
     conns: Vec<usize>,
@@ -50,12 +53,18 @@ fn entities(d: &Doc) -> Vec<Ent> {
     for e in 0..d.elements.len() {
         let Some(p) = d.attr_el(e, "entity_properties") else { continue };
         v.push(Ent {
+            props: p,
             class: d.attr_str(p, "classname").unwrap_or_default().to_ascii_lowercase(),
             name: d.attr_str(p, "targetname").unwrap_or_default().to_ascii_lowercase(),
             conns: d.attr_els(e, "connectionsData"),
         });
     }
     v
+}
+
+/// `point_template`'s `Template01` .. `Template16` keys.
+fn is_template_key(class: &str, key: &str) -> bool {
+    class == "point_template" && key.strip_prefix("template").map_or(false, |n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
 fn special(target: &str) -> bool {
@@ -114,13 +123,9 @@ pub fn prune_docs(docs: &mut [Option<Doc>], defs: &Defs) -> Result<(Outcome, Vec
     for fi in 0..docs.len() {
         let Some(d) = docs[fi].as_ref() else { continue };
         let mut gone: HashSet<usize> = HashSet::new();
-        // who references each element, so only a plain leaf connection is ever removed
-        let mut referrers = vec![0usize; d.elements.len()];
-        for i in 0..d.elements.len() {
-            for r in d.refs_of(i) {
-                referrers[r] += 1;
-            }
-        }
+        // who references each element, so only a plain leaf connection is ever removed (built on first use: most
+        // files have nothing to drop)
+        let mut referrers: Option<Vec<usize>> = None;
         for e in &ents[fi] {
             for &c in &e.conns {
                 let (Some(output), Some(target), Some(input)) = (d.attr_str(c, "outputName"), d.attr_str(c, "targetName"), d.attr_str(c, "inputName")) else {
@@ -148,6 +153,15 @@ pub fn prune_docs(docs: &mut [Option<Doc>], defs: &Defs) -> Result<(Outcome, Vec
                     Some(2)
                 };
                 let Some(r) = reason else { continue };
+                let referrers = referrers.get_or_insert_with(|| {
+                    let mut r = vec![0usize; d.elements.len()];
+                    for i in 0..d.elements.len() {
+                        for t in d.refs_of(i) {
+                            r[t] += 1;
+                        }
+                    }
+                    r
+                });
                 if referrers[c] != 1 || !d.refs_of(c).is_empty() {
                     continue; // shared or not a leaf: leave it
                 }
@@ -158,6 +172,37 @@ pub fn prune_docs(docs: &mut [Option<Doc>], defs: &Defs) -> Result<(Outcome, Vec
                     out.examples.push(format!("{who}.{output} -> {target}.{input_l}: {}", REASONS[r]));
                 }
             }
+        }
+        // keys that name an entity which does not exist ("Invalid Target": point_template's Template01..16, ...)
+        let mut clear: Vec<(usize, usize)> = vec![];
+        for e in &ents[fi] {
+            for (ai, a) in d.elements[e.props].attrs.iter().enumerate() {
+                let Value::One(Scalar::StrIdx(si)) = &a.value else { continue };
+                let key = match &a.name {
+                    Name::Idx(i) => String::from_utf8_lossy(d.string(*i)).to_ascii_lowercase(),
+                    Name::Inline(b) => String::from_utf8_lossy(b).to_ascii_lowercase(),
+                };
+                if !is_template_key(&e.class, &key) && !defs.is_target_key(&e.class, &key) {
+                    continue;
+                }
+                let val = String::from_utf8_lossy(d.string(*si)).trim().to_ascii_lowercase();
+                if special(&val) || names.contains_key(&val) || defs.knows(&val) || classes_present.contains(&val) {
+                    continue;
+                }
+                if out.examples.len() < 8 {
+                    out.examples.push(format!("{}.{key} = {val}: target does not exist", if e.name.is_empty() { &e.class } else { &e.name }));
+                }
+                clear.push((e.props, ai));
+            }
+        }
+        if !clear.is_empty() {
+            let d = docs[fi].as_mut().unwrap();
+            let empty = d.intern(b"");
+            for (el, ai) in &clear {
+                d.elements[*el].attrs[*ai].value = Value::One(Scalar::StrIdx(empty));
+            }
+            out.keys_cleared += clear.len();
+            changed[fi] = true;
         }
         if !gone.is_empty() {
             out.dropped += gone.len();
@@ -357,6 +402,25 @@ mod tests {
         assert_eq!(o.by_reason, [1, 2, 1]);
         assert_eq!(o.cross_prefab, 1, "in_audio lives in the other prefab");
         let _ = e;
+    }
+
+    #[test]
+    fn point_template_keys_naming_nothing_are_cleared() {
+        let mut d = Doc::read(GAMEPLAY).unwrap();
+        let e = entity_els(&d);
+        make_entity(&mut d, e[0], "point_template", "tmpl");
+        make_entity(&mut d, e[1], "logic_relay", "relay_b");
+        set_str(&mut d, e[0], "Template01", "relay_b");
+        set_str(&mut d, e[0], "Template02", "ghost");
+        let mut docs = vec![Some(d)];
+        let (o, changed) = prune_docs(&mut docs, &defs()).unwrap();
+        assert_eq!((o.keys_cleared, changed[0]), (1, true), "{o:?}");
+        let d = docs[0].as_ref().unwrap();
+        let p = d.attr_el(entity_els(d)[0], "entity_properties").unwrap();
+        assert_eq!(d.attr_str(p, "Template01").as_deref(), Some("relay_b"));
+        assert_eq!(d.attr_str(p, "Template02").as_deref(), Some(""));
+        let back = Doc::read(&d.write()).unwrap();
+        assert!(check(&back).is_ok());
     }
 
     #[test]

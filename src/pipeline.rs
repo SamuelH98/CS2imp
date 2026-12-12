@@ -360,8 +360,19 @@ fn import_materials(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, 
     let mut v = vars.clone();
     v.insert("filelist", list.to_string_lossy().to_string());
     say.line(format!("  converting {} materials", todo.len()));
-    run(say, &cfg.import_materials, &v, None, &cfg.import_ok, false, true)?;
+    // The importer looks each .vmt up in both the game and the content folder (cs2imp mirrors the files into both), so
+    // it reports a failed second copy of every material and exits non-zero even though the .vmat came out. Judge it by
+    // what was written, not by the exit code, so the compile step below is not skipped.
+    let (code, last, prog) = run_raw(say, &cfg.import_materials, &v, None, false, true, true)?;
     let _ = fs::remove_file(&list);
+    if !(cfg.import_ok.is_empty() && code == 0) && !cfg.import_ok.contains(&code) {
+        let written = todo.iter().filter(|m| vmat_of(m).exists()).count();
+        if written == 0 {
+            let name = Path::new(&prog).file_name().map_or(prog.clone(), |n| n.to_string_lossy().to_string());
+            return Err(format!("{name} stopped with exit code {code} and wrote no materials. {}", last_output(&last)));
+        }
+        say.line(format!("  note: the importer exited with code {code} but wrote {written} of {} materials (it reports a second, failed copy of each one from the content folder; harmless)", todo.len()));
+    }
 
     let made: Vec<&String> = todo.iter().filter(|m| vmat_of(m).exists()).collect();
     if !made.is_empty() {
@@ -414,7 +425,7 @@ fn mirror_to_game(from: &Path, to: &Path) -> usize {
 
 /// Convert the map's `.mdl` models to `.vmdl` with `cs_mdl_import` (one run per model, a few at a time) and compile
 /// them. Returns the models that did not come out as a `.vmdl`.
-fn import_models(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, addon_content: &Path, work_dir: &Path, mdls: &[String]) -> Result<Vec<String>, String> {
+fn import_models(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, cs2: &Path, addon_content: &Path, work_dir: &Path, mdls: &[String]) -> Result<Vec<String>, String> {
     let vmdl_of = |m: &str| addon_content.join(format!("{}.vmdl", m.trim_end_matches(".mdl")));
     let todo: Vec<String> = mdls.iter().filter(|m| !vmdl_of(m).exists()).cloned().collect();
     if todo.is_empty() {
@@ -461,6 +472,17 @@ fn import_models(say: &Reporter, cfg: &Config, vars: &HashMap<&str, String>, add
 
     let made: Vec<&String> = todo.iter().filter(|m| vmdl_of(m).exists()).collect();
     if !made.is_empty() {
+        let paths: Vec<PathBuf> = made.iter().map(|m| vmdl_of(m)).collect();
+        let fx = crate::fixmdl::fix_all(&paths, addon_content, cs2);
+        if fx.names_filled > 0 || !fx.stand_ins.is_empty() {
+            say.line(format!(
+                "  models: gave {} empty body group choices a name in {} .vmdl files, wrote {} stand-in materials the models point at ({})",
+                fx.names_filled,
+                fx.files_changed,
+                fx.stand_ins.len(),
+                fx.stand_ins.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
         let clist = work_dir.join("temp_mdl_compile.txt");
         let text: String = made.iter().map(|m| format!("{}\n", vmdl_of(m).to_string_lossy().replace('/', "\\"))).collect();
         fs::write(&clist, text).map_err(|e| format!("cannot write {}: {e}", clist.display()))?;
@@ -608,6 +630,9 @@ fn prune_prefab_io(say: &Reporter, cs2game: &Path, map: &str, dry_run: bool, add
                 files.join(", "),
                 o.dropped
             ));
+            if o.keys_cleared > 0 {
+                say.line(format!("    {} x entity key that names a missing entity (Template01..16 and other target keys) cleared", o.keys_cleared));
+            }
             for (n, why) in o.by_reason.iter().zip(crate::ioprune::REASONS) {
                 if *n > 0 {
                     say.line(format!("    {n} x {why}"));
@@ -966,7 +991,8 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         organize_prefabs(&say, &a, &addon_content);
     }
 
-    prune_prefab_io(&say, &a.cs2game, &a.map, a.dry_run, &addon_content);
+    // the FGDs live under <CS2>/game, not the CS2 root (passing the root made the I/O check skip silently)
+    prune_prefab_io(&say, &cs2game, &a.map, a.dry_run, &addon_content);
 
     if !map_vmts.is_empty() {
         match import_materials(&say, &cfg, &vars, &addon_content, &work_dir, &map_vmts) {
@@ -977,7 +1003,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
     }
 
     if !map_mdls.is_empty() {
-        match import_models(&say, &cfg, &vars, &addon_content, &work_dir, &map_mdls) {
+        match import_models(&say, &cfg, &vars, &a.cs2game, &addon_content, &work_dir, &map_mdls) {
             Ok(failed) if failed.is_empty() => say.line(format!("  models: all {} converted", map_mdls.len())),
             Ok(failed) => say.line(format!("  models: {} did not convert (they stay missing in Hammer): {}", failed.len(), failed.iter().take(10).cloned().collect::<Vec<_>>().join(", "))),
             Err(e) => say.line(format!("  models: conversion failed: {e}")),
