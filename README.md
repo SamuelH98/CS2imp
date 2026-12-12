@@ -1,116 +1,257 @@
-# cs2imp
+<div align="center">
 
-Source 1 → CS2 map conversion with a cleanup/fix-up stage around Valve's importer. One native Rust program: **no Java, no jar, no browser, nothing to download.** Built and tested against a real compiled map (`kz_redemption_csgo`).
+<img src="assets/logo-512.png" alt="CS2imp logo: Counter-Strike silhouette with an arrow pointing to the Rust gear" width="260">
 
-```
+# CS2imp
+
+**Convert Source 1 maps to CS2, then fix everything Valve's importer leaves broken.**
+
+One native Rust program. No Java, no jar, no browser, nothing to download.
+
+[![Release](https://img.shields.io/github/v/release/SamuelH98/cs2imp?include_prereleases&style=for-the-badge&color=ff8a00&label=release)](https://github.com/SamuelH98/cs2imp/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/SamuelH98/cs2imp/release.yml?style=for-the-badge&label=build)](https://github.com/SamuelH98/cs2imp/actions/workflows/release.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=for-the-badge)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+
+[![Stars](https://img.shields.io/github/stars/SamuelH98/cs2imp?style=flat-square&logo=github)](https://github.com/SamuelH98/cs2imp/stargazers)
+[![Issues](https://img.shields.io/github/issues/SamuelH98/cs2imp?style=flat-square)](https://github.com/SamuelH98/cs2imp/issues)
+[![Last commit](https://img.shields.io/github/last-commit/SamuelH98/cs2imp?style=flat-square)](https://github.com/SamuelH98/cs2imp/commits)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey?style=flat-square)
+
+[Why](#why) •
+[Features](#features) •
+[Quick start](#quick-start) •
+[How it works](#how-it-works) •
+[Docs](docs/README.md) •
+[Status](#status) •
+[Credits](#credits)
+
+</div>
+
+---
+
+> [!NOTE]
+> **A hobby project, built for the CS2KZ mapping team.** CS2imp started as a side project to fix most of the issues the **CS2KZ mapping team** kept running into when bringing CS:GO maps over to CS2: missing skyboxes, lost sun and fog, no cubemaps, hidden geometry, dead entity I/O, "Invalid Material" spam in Hammer. It is built and tested against a real compiled KZ map (`kz_redemption_csgo`), but it is not limited to KZ and works on any Source 1 map.
+
+> [!WARNING]
+> CS2imp is **alpha software** (`0.1.0-alpha.29`). Several steps could not be verified inside a real CS2/Hammer install. See [Status](docs/status.md) for exactly what is and is not confirmed.
+
+## Why
+
+Valve's `source1import.exe` converts the map, but not much else. Skies, lighting, cubemaps, sounds, materials, models and a lot of entity logic come out missing or broken, and you end up fixing them by hand in Hammer. CS2imp wraps Valve's importer with a **prepare** stage before it and a **repair** stage after it, so you drop in a `.bsp` and get a project that opens cleanly.
+
+## Features
+
+| | Feature | What you get | Docs |
+|:-:|---|---|:-:|
+| 🪟 | **Drag-and-drop window** | Drop a `.bsp`, press **Convert**. Progress bar and a short result, no scrolling logs. | [Quick start](#quick-start) |
+| 🔓 | **Built-in BSP decompiler** | BSP → VMF in-process, with displacements, entities, outputs and static props. Replaces bspsrc. | [📄](docs/decompiler.md) |
+| 🧊 | **Room-aware cubemaps & light probes** | One probe volume per detected room, filled to the walls, with edge fades between neighbours. | [📄](docs/cubemaps.md) |
+| 🌌 | **Seamless skyboxes** | Six VTF faces → equirect panorama + h-cross cubemap + `sky.vfx` material. | [📄](docs/sky.md) |
+| ☀️ | **Sun, ambient and fog** | `light_environment` and `env_fog_controller` converted to CS2 keys. | [📄](docs/sky.md#lighting-that-goes-with-it) |
+| 🧹 | **Geometry cleanup** | Removes buried brushes, slivers and void faces; optional trim and face culling. | [📄](docs/cleanup.md) |
+| 🔊 | **Sounds** | `ambient_generic` and soundscapes become CS2 soundscape events and `point_soundevent`s. | [📄](docs/sounds-and-particles.md) |
+| 🎞️ | **Textures and models** | Pulled from the game's VPKs, converted and compiled for you. | [📄](docs/game-files.md) |
+| 🔌 | **Entity I/O repair** | Drops outputs, inputs and targets that Hammer reports as "Invalid". | [📄](docs/entity-io.md) |
+| 🛠️ | **Import repairs** | Keeps probes and names, fixes model compiles, replaces missing materials. | [📄](docs/import-repairs.md) |
+| 🗂️ | **Prefab tidying** | Moves entities into the right per-map prefab `.vmap`, with backups and `--restore`. | [📄](docs/prefabs.md) |
+| 🎮 | **More than CS:GO** | Also reads Portal, Portal 2 and Left 4 Dead 2 content. | [📄](docs/game-files.md#supported-source-games) |
+| 🛡️ | **Verifiable builds** | SHA-256 sums and GitHub build-provenance attestations on every release. | [📄](docs/antivirus.md) |
+
+## Quick start
+
+### 1. Get it
+
+**Download** a build from the [Releases page](https://github.com/SamuelH98/cs2imp/releases):
+
+| Platform | File |
+|---|---|
+| Windows (x86_64) | `cs2imp-windows-x86_64.exe.zip` |
+| Linux (x86_64) | `cs2imp-linux-x86_64.tar.gz` |
+| macOS (Intel) | `cs2imp-macos-x86_64.tar.gz` |
+| macOS (Apple Silicon) | `cs2imp-macos-aarch64.tar.gz` |
+
+**Or build it yourself** (needs [Rust](https://rustup.rs/); on Linux also `libgtk-3-dev`):
+
+```bash
 cargo build --release          # binary: target/release/cs2imp  (cs2imp.exe on Windows)
-cs2imp                         # (or double-click it) opens a window: drop a .bsp, get an addon project
 ```
 
-## Simple mode (window)
+A command-line-only build with no GUI libraries: `cargo build --release --no-default-features`.
 
-Double-click `cs2imp`, drop a `.bsp` on the window (or click it to browse) and press **Convert**. It finds CS2 through Steam, decompiles the map itself, cleans it, converts sky/lighting/fog, adds probes and runs Valve's importer, writing the project to `<CS2>/content/csgo_addons/<mapname>`. The window shows a progress bar and a short result; nothing scrolls past. Full logs are saved to `cs2imp_work/last_run.log` and only shown if something fails.
+### 2. Convert a map
 
-If CS2 or Valve's importer (Windows-only) isn't available, everything else is still prepared into `<addon>/prepared/`, and the window tells you so.
+**Window:** double-click `cs2imp`, drop a `.bsp` on it (or click to browse) and press **Convert**. It finds CS2 through Steam, decompiles the map itself, cleans it, converts sky, lighting and fog, adds probes and runs Valve's importer. The project is written to:
 
-The same thing from a terminal: `cs2imp convert map.bsp [--name NAME] [--cs2 DIR] [--trim]`. The advanced commands below remain available.
+```
+<CS2>/content/csgo_addons/<mapname>
+```
 
-### Built-in decompiler
+**Terminal:**
 
-BSP → VMF is done by cs2imp itself (`cs2imp decompile map.bsp`), replacing bspsrc. It rebuilds world and brush-entity solids with texture axes, displacements, all entities (outputs become `connections`) and static props. Not rebuilt: overlays, detail sprites, occluders and area portals. LZMA-compressed BSPs (official Valve maps) are rejected with a clear message; use the uncompressed original of a map.
+```bash
+cs2imp convert map.bsp [--name NAME] [--cs2 DIR] [--trim]
+```
 
-Prefer bspsrc? `cs2imp init-config` writes `tools.cfg`; set `decompile = java -jar bspsrc.jar "{bsp}" -o "{vmf}"` there and pass `--config tools.cfg`.
+Full logs go to `cs2imp_work/last_run.log` and are only shown if something fails. If CS2 or Valve's importer (Windows-only) is not available, everything else is still prepared into `<addon>/prepared/` and the window tells you so.
 
-### Building
+### 3. Prerequisites
 
-Needs Rust. The window uses `eframe`/`egui` and `rfd`. On Linux install `libgtk-3-dev` (for the native file dialogs). Headless build with no GUI libraries: `cargo build --release --no-default-features` (command-line only).
+- **CS2** with the Workshop Tools (provides `source1import.exe`, Windows only).
+- **CS:GO legacy** (the separate app on Steam) for `pak01_dir.vpk`, so materials and models can be found. See [game files](docs/game-files.md).
+- The **uncompressed** original of the map. LZMA-compressed BSPs (official Valve maps) are rejected with a clear message.
+
+> Not sure what a flag does? Start with `--dry-run --report report.txt`. It writes nothing and lists every change. All commands are in the [command reference](docs/cli.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+    BSP[/".bsp"/] --> S1
+
+    subgraph PREP ["1 - 3  Prepare (cs2imp)"]
+        direction TB
+        S1["Read the map<br/>built-in decompiler: BSP → VMF"]
+        S2["Clean up geometry<br/>clean · trim · cull-faces"]
+        S3["Convert sky, lighting, probes<br/>sounds · particles"]
+        S1 --> S2 --> S3
+    end
+
+    S3 --> S4
+
+    subgraph IMPORT ["4  Create the addon"]
+        direction TB
+        S4["Valve's source1import.exe<br/>map, materials, models"]
+    end
+
+    S4 --> S5
+
+    subgraph REPAIR ["5  Repair (cs2imp)"]
+        direction TB
+        S5["fixmdl<br/>models compile"]
+        S6["probefix<br/>probes and names survive"]
+        S7["ioprune<br/>no Invalid Output / Target"]
+        S8["Material check<br/>no Invalid Material"]
+        S9["Prefab tidy<br/>entities in the right .vmap"]
+        S5 --> S6 --> S7 --> S8 --> S9
+    end
+
+    S9 --> OUT[("CS2 addon<br/>ready for Hammer")]
+
+    classDef cs2imp fill:#ff8a00,stroke:#1b1b1b,color:#111;
+    classDef valve fill:#0b2a6b,stroke:#1b1b1b,color:#fff;
+    class S1,S2,S3,S5,S6,S7,S8,S9 cs2imp;
+    class S4 valve;
+```
+
+<sub>Orange steps are CS2imp. Blue is Valve's own importer. More in [architecture](docs/architecture.md).</sub>
 
 ## What it fixes
 
-| Problem | Command / flag | What it does |
-|---|---|---|
-| Skybox missing or wrong | `sky`, on by default in `import` | Reads the 6 VTF faces (from the BSP's embedded files, or loose folders), works out each face's rotation/flip by matching pixels along the shared cube edges, writes a seamless equirect panorama + h-cross cubemap + a `sky.vfx` `.vmat`. |
-| Sun, ambient, fog lost | `lighting`, on by default | `light_environment` gets CS2 keys (`color`, `brightness`, `skytexture` → new `env_sky`); `env_fog_controller` → `env_gradient_fog`. Original S1 keys are kept. |
-| No cubemaps / probes | `probes`, on by default | One `env_combined_light_probe_volume` per **room**, and the number of rooms is worked out from the map. Playable air (the same flood fill the culler uses) is resampled to ~32u cells, every cell gets its clearance to the nearest wall, and a watershed over the clearance splits the air at narrow passes: doorways (opening <= 128u) always separate rooms, wide openings and big halls merge, and small slivers are folded into a neighbour. Tiny disconnected pockets (a cell behind bars) join the nearest room. `--max-room-size` (off by default) cuts rooms wider than that into tiles. Each probe sits at the roomy spot nearest the middle of its room (or at the map's own `env_cubemap` inside it) with a box of the room's air plus `--margin` (default 64u), so neighbours overlap a little, a box goes `--wall-margin` (default 32u) past a room's air through the wall, so floors, ceilings and wall surfaces are inside it, and only reaches `--margin` (64u) into a neighbouring room's air. The number of rooms is always detected (the standalone `probes` command has `--rooms N|MIN-MAX` for experiments); `--no-probes` turns the volumes off. In the window: the *Cubemaps and light probes* checkbox. A probe that overlaps a larger one a lot (>= 20% of its own volume) gets `edge_fade_dists` so the two blend instead of leaving a seam, but only on an axis where a larger neighbour overlaps it on both faces (a fade at a face with nothing behind it would just go dark), at most a quarter of the box and 256u. Probes that do not need it get no key at all. `--no-edge-fade` (the window's *Fade the edges* checkbox) turns it off. |
-| Faces that run into the void | `--trim` | Clips brushes that cross the playable region's padded bounding box with an axis-aligned plane (stays convex; new face is nodraw). |
-| Buried leftover brushes | `clean` (default) | Flood-fills playable air from spawns, teleport destinations and every sealed pocket marked by a light, prop, item or cubemap that is big enough for a player (a 96u cube must fit; lamp housings and wall cavities are not playable); glass and fences count as open. Removes brushes no playable space can see. Nodraw-only brushes survive only if they border playable air (CS2 has no VIS). If the map only seals at a coarser voxel size (a hairline crack), the fill retries at 1.5x, 2x and 3x the voxel size rather than skipping the step; the face-cull line reports the voxel actually used. `--keep-air-gaps` (the window's *Cull sealed air gaps* checkbox) turns the pocket test off and keeps every pocket with an entity in it. |
-| Nodraw / hidden faces | `--cull-faces` | Sets a face to nodraw only when every sample just outside it is inside another opaque brush or in space the air cannot reach (exact test, railing gaps keep their faces), then deletes brushes left with only nodraw that do not border air. |
-| Brush entities in the wrong place | decompiler (always) | A compiled brush entity with an origin brush stores its geometry relative to its `origin`. The decompiler now moves it back (texture shift compensated) and rebuilds the `TOOLS/TOOLSORIGIN` brush, so triggers, doors and rotators land where they were instead of at the world origin. |
-| Slivers, degenerate brushes | `clean` (default) | Thresholds `--min-volume`, `--min-thickness`. |
-| Sounds missing               | `sounds`, on by default (`--no-sounds`) | looping `ambient_generic` (wave has loop points) -> `env_soundscape` with a one-child soundscape event (PlaySound/StopSound -> Enable/Disable); one-shot `ambient_generic` -> `point_soundevent` (`soundName`, `startOnSpawn`; PlaySound/StopSound -> StartSound/StopSound). `env_soundscape` (+ `_proxy`, `_triggerable`) -> `env_soundscape` pointing at a generated soundscape event built from the map's/game's `soundscapes_*.txt` (`playlooping`, `playrandom`, `playsoundscape` inlined; `positionN` targets become world-position events). Waves are copied to `<addon>/sounds/`, events go into `<addon>/soundevents/soundevents_addon.vsndevts` between `// cs2imp begin` / `// cs2imp end`. |
-| Particles missing            | `particles`, on by default (`--no-particles`, `--particle-map`) | `.pcf` -> `.vpcf` cannot be converted. Effects listed in `particle_map.txt` (`s1_name = particles/x.vpcf`, in the Source 1 content folder) get their `effect_name` rewritten; all others are listed in `<addon>/particles_src/<map>.particles.txt` with the `.pcf` that defines them, and that `.pcf` is copied next to it. |
-| Entities in the wrong prefab | `--tidy-prefabs` (window: a **Tidy prefabs** list with one checkbox each for sounds, omni lights, sky and fog, light probes and `func_dustcloud` (dust clouds are off by default); `--no-tidy-prefabs` / `--tidy-dust` for `convert`), or `--move-sound-to-audio-prefab` / `--organize-prefabs` / `cs2imp prefabs` | After `source1import` has run, moves entities between its per-map prefab files (`maps/prefabs/<map>/<map>_{gameplay,environment,lighting,cubemaps,audio,nav}[_prefab].vmap`) according to `src/prefab_routes.txt` (`classname = prefab`; a trailing `*` matches a prefix; override with `--prefab-routes FILE`). The `[sound]` routes (`point_soundevent` -> `_audio`, next to `env_soundscape`) are confirmed working in Hammer. The other routes are cs2imp's own proposal, one section per checkbox in `prefab_routes.txt`: omni lights (`light_omni*`) -> `_lighting`, `env_sky` / `env_gradient_fog` -> `_environment`, `env_combined_light_probe_volume` -> `_cubemaps`, `func_dustcloud` -> `_environment`. An entity moves with its whole subtree (properties, plug list, transform pin, connections, and for brush entities the `CMapMesh` and polygon-mesh data), gets a fresh `nodeID` in the destination, keeps its `referenceID` unless that is taken, and its `map_subasset_reference_*` entries are carried over. An entity whose subtree is shared with other nodes, or whose name is wired to/from entities that would stay behind (names are local to a prefab file), is left where it is and reported. `*.vmap.cs2imp_bak` backups are written first, every output is re-read and checked before it replaces anything, and any error restores the originals. `cs2imp prefabs <dir> --map <map> --restore` puts the backups back; `--dry-run` shows the plan. |
-| Textures/models the importer can't find | always (needs the game's VPKs) | The extracted `materials/` and `models/` are also copied into the importer's game folder (it reads `.vmt`/`.vtf` from there, not from the content folder). After the materials, every model is converted to `.vmdl` with `cs_mdl_import.exe` (`import_model` / `compile_models` in `tools.cfg`). Models that don't convert are listed in the log. **Not verified against a real CS2 install.** |
-| Entity I/O that cannot work in CS2 (Hammer "Invalid Output") | always | `fixlogic.rs` (before the importer): removes L4D-only entities (`info_director`, intro scenes/cameras), turns `prop_car_alarm` into a `prop_static`, removes the relays/timers/cases that only those drove, and drops connections to targets that no longer exist. `ioprune.rs` (after the importer): checks every connection in the prefab `.vmap` files against CS2's own entity definitions (`game/core/*.fgd`, `game/csgo/*.fgd`, parsed by `fgd.rs`) and drops those whose output, input or target Hammer would reject. Nothing is dropped unless at least 150 classes were read from the FGDs. It also clears `point_template` `Template01..16` keys (and any key the FGD types as a target) that name an entity that does not exist (Hammer's "Invalid Target"). The FGD folders are `<CS2>/game/core` and `<CS2>/game/csgo` (a 0.1.0-alpha.26 bug passed the CS2 root, so this step was skipped silently). Backups: `*.vmap.cs2imp_bak`. **The connection layout of the `.vmap` is not verified in Hammer** (connections not in the expected format are left alone and counted in the log). |
-| Probes/names lost in the import   | always after the importer, when probes or named entities exist | `probefix.rs`: the importer does not treat cs2imp's generated `env_combined_light_probe_volume` as its own. Each probe is matched back by origin (probes are named `cs2imp_probe_NN` in the VMF) and its `box_mins`, `box_maxs`, `edge_fade_dists` and `targetname` are written into the prefab `.vmap`. Once at least one cs2imp probe is confirmed, the importer's own default cubemap/probe entities (`env_cubemap`, `env_cubemap_box`, `env_light_probe_volume`, any other `env_combined_light_probe_volume`) are removed; with none confirmed nothing is removed. Entities that had a `targetname` in the VMF but came out nameless get it back when class + origin match exactly one entity. Backups: `*.vmap.cs2imp_bak` (`cs2imp prefabs <dir> --map <map> --restore`). **Not verified in Hammer**; the log lists the probe keys the importer wrote. |
-| Converted models that fail to compile | always, between model import and compile | `fixmdl.rs`: names empty `BodyGroupChoice`s (`choice_<n>`) and writes gray stand-ins for materials a `.vmdl` points at that exist nowhere (e.g. `materials/editor/gray.vmat`). **Not verified against a real CS2 install.** |
-| "Invalid Material" in Hammer | always, last step of the import | Every `materials/....vmat` the imported `.vmap` files point at is checked against the addon, CS2's loose `content` and CS2's own `pak01_dir.vpk`. A missing one is pointed at the closest CS2 material with the same name minus its variant ending (`concrete_floor_02_blue` -> `concrete_floor_02a`, ...); with no such material a plain gray stand-in `.vmat` is written at the missing path. Only runs when CS2's packs could be read. Rewritten `.vmap` files get a `*.cs2imp_bak` backup. Tool textures (`materials/tools/`) are left to the existing stub step. |
+| Problem | Flag / command | Fix | Docs |
+|---|---|---|:-:|
+| Skybox missing or wrong | `sky` *(default)* | Seamless panorama and `.vmat` | [📄](docs/sky.md) |
+| Sun, ambient, fog lost | `lighting` *(default)* | CS2 `light_environment` keys, `env_sky`, `env_gradient_fog` | [📄](docs/sky.md#lighting-that-goes-with-it) |
+| No cubemaps or probes | `probes` *(default)* | One filled probe per room | [📄](docs/cubemaps.md) |
+| Buried leftover brushes, slivers | `clean` *(default)* | Flood fill from spawns, removes what no playable space can see | [📄](docs/cleanup.md) |
+| Faces that run into the void | `--trim` | Clips brushes to the playable region | [📄](docs/cleanup.md#--trim-faces-that-run-into-the-void) |
+| Hidden faces | `--cull-faces` | Hidden faces → nodraw, hidden brushes deleted | [📄](docs/cleanup.md#--cull-faces-nodraw-and-hidden-faces) |
+| Brush entities in the wrong place | decompiler *(always)* | Origin brushes restored | [📄](docs/decompiler.md) |
+| Sounds missing | `sounds` *(default)* | Soundscape events and `point_soundevent` | [📄](docs/sounds-and-particles.md) |
+| Particles missing | `particles` *(default)* | Mapped, or listed for hand-fixing | [📄](docs/sounds-and-particles.md#particles) |
+| Entities in the wrong prefab | `--tidy-prefabs` | Moves them between prefab `.vmap` files | [📄](docs/prefabs.md) |
+| Textures or models not found | *always* | Copied, converted and compiled | [📄](docs/game-files.md) |
+| "Invalid Output" / "Invalid Target" | *always* | `fixlogic` and `ioprune` | [📄](docs/entity-io.md) |
+| Probes or names lost in import | *always* | `probefix` | [📄](docs/import-repairs.md#probefix) |
+| Converted models fail to compile | *always* | `fixmdl` | [📄](docs/import-repairs.md#fixmdl) |
+| "Invalid Material" in Hammer | *always* | Closest CS2 material, or a gray stand-in | [📄](docs/import-repairs.md#material-check) |
 
-## Typical use
+## 🧊 Spotlight: cubemaps that fill themselves
 
-    # 1. See what it would do (writes nothing)
-    cs2imp clean map.vmf --trim --cull-faces --dry-run --report report.txt
-    # 2. Full pipeline from a BSP
-    cs2imp import --cs2 "C:/.../Counter-Strike Global Offensive" --s1 "D:/csgo/csgo" ^
-        --s1-content D:/s1content --bsp kz_map.bsp --addon kz_map --trim
-    # print the external commands only:      add --dry-run
+No hand-placed `env_cubemap`s. CS2imp finds the rooms in your map and drops one light probe volume in each, sized to the room's air plus a margin, reaching through the walls and fading into its neighbours.
 
-Pieces on their own: `cs2imp sky --bsp map.bsp --out <addon content dir>`, `cs2imp probes in.vmf`,
-`cs2imp lighting in.vmf --sky-vmat materials/skybox/x/x.vmat`, `cs2imp inspect in.vmf`.
-`cs2imp init-config` writes `tools.cfg` (decompile / import command templates).
+```mermaid
+flowchart LR
+    A["Playable air"] --> B["Clearance to walls"]
+    B --> C["Watershed:<br/>doorways ≤ 128u split rooms"]
+    C --> D["One probe per room"]
+    D --> E["Edge fades where<br/>probes overlap"]
 
-## Verified vs. not verified
+    classDef step fill:#ff8a00,stroke:#1b1b1b,color:#111;
+    class A,B,C,D,E step;
+```
 
-Verified here, on the real map:
-* BSP → VMF with the built-in decompiler: 3,989 brushes (all 53 displacements included) and 345 entities; the result's extents match the BSP's own world model exactly.
-* Sky: VTF decode (DXT1 etc.), seam matching, panorama output — checked by eye; seams are continuous.
-* Cleanup, trim, probes, lighting/fog conversion, the whole pipeline (with the Valve importer stubbed).
-* The importer command line is copied from the cs2-map-importer source (`source1import.exe -retail -nop4
-  -nop4sync -src1gameinfodir … -s2addon … -game csgo maps/<map>.vmf`). Exit codes 0 and 100 are accepted.
+<p align="center">
+  <img src="assets/probes-kz_redemption_csgo.png" alt="Hammer top-down view of kz_redemption_csgo with the white probe boxes CS2imp placed automatically, one per room" width="860">
+  <br>
+  <sub>Probe volumes (white boxes) placed automatically on <code>kz_redemption_csgo</code>, top-down in Hammer. One box per room, overlapping slightly where rooms meet.</sub>
+</p>
 
-* Prefab files (`src/dmx.rs`): the binary DMX 9 layout was derived from two real importer outputs (`kz_redemption_csgo_audio_prefab.vmap`, `..._gameplay.vmap`, kept in `tests/data`). Reading and writing them again reproduces **both byte for byte** (tests `untouched_roundtrip_is_byte_exact_*`). The reader refuses anything outside what those files show (other DMX encodings, binary/time attribute types) instead of guessing.
-* Prefab move (`src/prefabs.rs`), on those same two files: `point_soundevent` moves from `_gameplay` into `_audio`; node IDs stay unique, referenceIDs stay unique, the subasset tables follow, the output re-parses, and an independent parser agrees. Brush entities (`trigger_teleport`, 16 of them with meshes) move together with all their mesh elements and the materials they use. Backup, rollback after a mid-write failure and `--restore` are tested.
-* KV3 `.vpcf` output format (`src/kv3.rs`): parsing the real `lava_fog_lite.vpcf` and writing it back reproduces it byte for byte; the header GUIDs are copied from that file.
+Full algorithm, box sizing and options: [**docs/cubemaps.md**](docs/cubemaps.md).
 
-**Not verified (needs CS2 / Windows):**
-* **Prefab move: that Hammer and the CS2 compiler accept the rewritten `.vmap` files.** I cannot open them in Hammer here, so until you confirm that a moved prefab loads and compiles, treat `--move-sound-to-audio-prefab` / `--organize-prefabs` as untested. If Hammer complains, run `cs2imp prefabs <dir> --map <map> --restore` and tell me what it said. Also unverified: the importer's own routing table (only what the two samples show is known), the `[extended]` routes (my proposal, not Valve's), whether `soundevent` is the only other key that feeds `map_subasset_reference_*` for sounds, and files with more complex content than the two samples (the reader stops with an error on anything it has not seen).
-* That the importer passes `env_gradient_fog`, `env_sky`, `env_combined_light_probe_volume` through. The
-  values are also written to `*.lighting.txt` / `*.probes.txt`, so you can place them by hand.
-* That `sky.vfx` takes the equirect PNG directly. If Hammer shows a bad sky, make a texture from
-  `*_hcross.png` or `*_equirect.png` in the Asset Browser. `--yaw 90/180/270` rotates the panorama.
-* Sun brightness is a heuristic (`--sun-scale`, default 0.01 × S1 intensity). Tune after baking.
-* Panorama handedness (mirrored or not) is inferred from the engine's face names; if lettering or
-  landmarks look mirrored in game, tell me and it's a one-line flip.
+## Documentation
 
-## Game files (materials, textures, models)
+| Page | Covers |
+|---|---|
+| [🧊 Cubemaps and light probes](docs/cubemaps.md) | Room detection, probe boxes, edge fades |
+| [🌌 Skyboxes and lighting](docs/sky.md) | Panorama, cubemap, sun and fog |
+| [🧹 Geometry cleanup](docs/cleanup.md) | `clean`, `--trim`, `--cull-faces` |
+| [🔓 Built-in decompiler](docs/decompiler.md) | BSP → VMF, bspsrc fallback |
+| [🔊 Sounds and particles](docs/sounds-and-particles.md) | Ambient sounds, soundscapes, particle mapping |
+| [🔌 Entity I/O repair](docs/entity-io.md) | `fixlogic` and `ioprune` |
+| [🛠️ Import repairs](docs/import-repairs.md) | `probefix`, `fixmdl`, material check |
+| [🗂️ Prefab tidying](docs/prefabs.md) | Entity routing between prefab `.vmap` files |
+| [🎞️ Game files](docs/game-files.md) | VPKs, models, Portal / Portal 2 / L4D2 |
+| [⌨️ Command reference](docs/cli.md) | Every command and flag, `tools.cfg` |
+| [🏗️ Architecture](docs/architecture.md) | Pipeline, source map, build features |
+| [📋 Status](docs/status.md) | Verified vs not verified, known limits |
+| [🛡️ Antivirus warnings](docs/antivirus.md) | False positives, verifying a download |
 
-cs2imp reads the maps' needed Source 1 files itself from CS:GO's `pak01_dir.vpk` (install the separate **csgo legacy** app on Steam) and from loose folders, writes them into the importer's content folder, and hands Valve's importer a small `csgo` folder with no VPKs in it. This avoids `FATAL ERROR: ...pak01.vpk Failed to load file (invalid)!` from the importer. The log lists any material or model it could not find.
+## Status
 
-### Portal, Portal 2 and Left 4 Dead 2
+CS2imp is alpha. Verified on a real map: the decompiler, sky, cleanup, probes, lighting and the whole pipeline (with Valve's importer stubbed), plus byte-exact round-trips of the prefab and KV3 formats. **Not yet verified in a real CS2 and Hammer:** the rewritten prefab `.vmap` files, model import, I/O pruning, `probefix` and a few lighting and sky details. There is no `.pcf` → `.vpcf` converter yet.
 
-If these are installed, cs2imp reads their files too. Each game's own `gameinfo.txt` `SearchPaths` decide what is searched (Portal 2: `update`, `portal2_dlc3..1`, `portal2`; Left 4 Dead 2: `update`, `left4dead2_dlc3..1`, `left4dead2`, `hl2`; Portal: `portal_pak`, the Half-Life 2 packs and `platform_misc`). The map's own game is searched first, guessed from its entities (override with `--game portal2|l4d2|portal|csgo`), and every other installed game fills any gaps. `cs2imp games` lists what was found; set `CS2IMP_STEAM=<folder>` if Steam is not in its default place. Maps with LZMA-compressed lumps (most official Portal 2 / L4D2 maps) are still not supported.
+Full list: [**docs/status.md**](docs/status.md).
 
-## Antivirus warnings (false positives)
+## Contributing
 
-Some antivirus programs flag `cs2imp.exe`. It is an unsigned program that writes files and starts another program (Valve's importer), which is what heuristic scanners react to; the source is all here and builds with plain `cargo build --release`. To check a download:
+Bug reports and pull requests are welcome, especially from people who can test the unverified items in a real CS2 + Hammer install. Useful bug reports include `cs2imp_work/last_run.log` and the map name.
 
-- Compare its SHA-256 with `SHA256SUMS.txt` on the release page.
-- Verify it was built from this repo by GitHub Actions: `gh attestation verify <file> --repo SamuelH98/cs2imp`.
-- Or build it yourself from source.
+```bash
+cargo test --release      # includes the byte-exact prefab and KV3 round-trip tests
+```
 
-If a vendor flags it, submit the file as a false positive (Microsoft: https://www.microsoft.com/wdsi/filesubmission). Code signing (e.g. the free SignPath Foundation program for open-source projects) is the one fix that removes the warning for good, and is not set up yet.
+## Star history
 
-## Limits
+<a href="https://star-history.com/#SamuelH98/cs2imp&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=SamuelH98/cs2imp&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=SamuelH98/cs2imp&type=Date" />
+    <img alt="Star history chart for SamuelH98/cs2imp" src="https://api.star-history.com/svg?repos=SamuelH98/cs2imp&type=Date" width="720" />
+  </picture>
+</a>
 
-- `.pcf` -> `.vpcf` conversion is **not implemented yet.** Done and verified: the KV3 text writer/parser (`src/kv3.rs`). Not done: the PCF reader, the Source 1 -> CS2 function mapping table and the `particles.rs` integration (`--no-pcf-convert`). Blocked on real input: the map's BSP pak contains no `.pcf`, and no Source 1 install is available to the developer, so a binary PCF reader could not be checked against a real file; the only CS2 `.vpcf` available shows 9 class names, which is too few to build a mapping table without guessing. Existing behaviour (`particle_map.txt` rewrite + report) is unchanged.
-- Sound/particle keys are from the VDC docs and your working setup; not yet run inside CS2. Sound-level to distance is a heuristic (70 dB = 1250 units). Soundscape `dsp` presets, `trigger_soundscape` and ambient_generic fades/LFO are not converted.
+## Contributors
 
-* The void/trim/cull passes need a sealed map with spawns. They refuse to run on leaks.
-* `--trim` cuts along the world axes only; a rotated outer shell is not cut.
-* Displacement brushes are never modified. Point `light` entities are not converted.
-* Run `--dry-run --report` first. Every removed brush ID is listed.
+<a href="https://github.com/SamuelH98/cs2imp/graphs/contributors">
+  <img alt="Contributors" src="https://contrib.rocks/image?repo=SamuelH98/cs2imp" />
+</a>
 
 ## Credits
 
-- [LaplaceTor/cs2-map-importer](https://github.com/LaplaceTor/cs2-map-importer) (GPL-3.0): cs2imp's call to Valve's `source1import.exe` follows its approach: `-src1contentdir` for the VMF location, running from `game/csgo/import_scripts`, and linking the Source 1 game folder as a folder named `csgo`. It is also the reference for importing models, materials and sounds from the Source 1 game files.
-- [Valve's Source 2 import tools](https://developer.valvesoftware.com/wiki/Counter-Strike_2_Workshop_Tools) (`source1import.exe`), used for the actual conversion.
+- **The CS2KZ mapping team**, whose pain points CS2imp was built to fix.
+- [**LaplaceTor/cs2-map-importer**](https://github.com/LaplaceTor/cs2-map-importer) (GPL-3.0): CS2imp's call to Valve's `source1import.exe` follows its approach (`-src1contentdir` for the VMF location, running from `game/csgo/import_scripts`, and linking the Source 1 game folder as a folder named `csgo`). It is also the reference for importing models, materials and sounds from the Source 1 game files.
+- [**Valve's Source 2 import tools**](https://developer.valvesoftware.com/wiki/Counter-Strike_2_Workshop_Tools) (`source1import.exe`): used for the actual conversion.
+- [**bspsrc**](https://github.com/ata4/bspsrc): the decompiler CS2imp's built-in one replaces, still usable through `tools.cfg`.
+- [**egui / eframe**](https://github.com/emilk/egui) and [**rfd**](https://github.com/PolyMeilex/rfd): the native window and file dialogs.
+- [`png`](https://crates.io/crates/png) and [`miniz_oxide`](https://crates.io/crates/miniz_oxide): image and compression support.
+- `kz_redemption_csgo`: the real compiled map used for testing.
+- [Mermaid](https://mermaid.js.org/), [Shields.io](https://shields.io/), [Star History](https://star-history.com/) and [contrib.rocks](https://contrib.rocks/): README diagrams, badges and charts.
+
+## License
+
+[GPL-3.0-or-later](Cargo.toml)
+
+<div align="center">
+<sub>Counter-Strike and Counter-Strike 2 are trademarks of Valve Corporation. CS2imp is an unofficial community tool and is not affiliated with or endorsed by Valve.</sub>
+</div>
