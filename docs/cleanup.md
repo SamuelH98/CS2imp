@@ -32,6 +32,14 @@ Also part of `clean`. Thresholds are `--min-volume` (default 1.0 units³) and `-
 
 Clips brushes that cross the playable region's padded bounding box with an axis-aligned plane. Brushes stay convex and the new face is nodraw. It then does a per-brush shrink/split and hides unseen faces.
 
+### Cutting at any angle (`voidcut`, part of `--trim`)
+
+`trim` and the per-brush shrink cut along the world axes, so a brush that overshoots diagonally (a rotated roof, a slanted wall, a beam) keeps its overshoot. `voidcut` runs after them and clips every brush by the hull of the playable air that can see it, plus 32 units, in 26 directions (the axes, the edge and body diagonals) and at the brush's own slanted side angles. The brush stays convex and the new faces are nodraw.
+
+It cannot remove anything you can see: a cut is rejected if a single sampled point of a face that playable air sees would fall off the brush, and the whole step is thrown away if the map no longer seals. Run it alone with `cs2imp voidcut map.vmf -o out.vmf`.
+
+To find a face that pokes into the void, stand where you can see it, run `getpos` in the console and use `cs2imp voidfaces map.vmf --at "x y z"`. It lists faces that are partly seen and partly fronted by unreachable space, with the brush id and both extents. Faces that straddle like this can only be fixed by splitting the brush, which `voidcut` does not do.
+
 ## `--cull-faces`: nodraw and hidden faces
 
 Sets a face to nodraw only when every sample just outside it is inside another opaque brush or in space the air cannot reach. The test is exact, so railing gaps keep their faces. Brushes left with only nodraw that do not border air are then deleted. Use `--voxel 4` with it.

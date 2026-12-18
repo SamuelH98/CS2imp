@@ -40,14 +40,14 @@ pub struct ShrinkReport {
 }
 
 /// Air cells that touch solid, bucketed so a brush only looks at the cells near it.
-struct FrontierIndex {
+pub(crate) struct FrontierIndex {
     m: HashMap<C3, Vec<C3>>,
 }
 
 const SHIFT: i32 = 4;
 
 impl FrontierIndex {
-    fn new(fill: &Fill) -> Self {
+    pub(crate) fn new(fill: &Fill) -> Self {
         let mut m: HashMap<C3, Vec<C3>> = HashMap::new();
         for &c in &fill.frontier {
             m.entry((c.0 >> SHIFT, c.1 >> SHIFT, c.2 >> SHIFT)).or_default().push(c);
@@ -56,7 +56,7 @@ impl FrontierIndex {
     }
 
     /// Frontier cells within `extra` of the brush.
-    fn exposed(&self, fill: &Fill, b: &crate::vmf::Brush, extra: f64) -> Vec<C3> {
+    pub(crate) fn exposed(&self, fill: &Fill, b: &crate::vmf::Brush, extra: f64) -> Vec<C3> {
         let s = fill.grid.s;
         let pad = v3(2.0 * s, 2.0 * s, 2.0 * s);
         let (lo, hi) = (fill.grid.cell_of(b.geo.min - pad), fill.grid.cell_of(b.geo.max + pad));
@@ -109,7 +109,7 @@ fn segments(cells: &[C3], axis: usize, o: f64, s: f64, margin: f64) -> Vec<(f64,
     out
 }
 
-fn renumber(n: &mut Node, next: &mut u64) {
+pub(crate) fn renumber(n: &mut Node, next: &mut u64) {
     n.set("id", next.to_string());
     *next += 1;
     for c in n.children.iter_mut().filter(|c| c.name.eq_ignore_ascii_case("side")) {
@@ -118,7 +118,7 @@ fn renumber(n: &mut Node, next: &mut u64) {
     }
 }
 
-fn is_sky(mats: &[String]) -> bool {
+pub(crate) fn is_sky(mats: &[String]) -> bool {
     mats.iter().any(|m| {
         let l = m.to_ascii_lowercase();
         l.starts_with("tools/toolsskybox") || l.starts_with("tools/toolsskip")

@@ -6,6 +6,7 @@ mod assets;
 mod bsp;
 mod clean;
 mod decompile;
+mod detail;
 mod dmx;
 mod fgd;
 mod fixlogic;
@@ -35,6 +36,7 @@ mod skyconv;
 mod sounds;
 mod shrink;
 mod trim;
+mod voidcut;
 mod vmf;
 mod vpk;
 mod vtf;
@@ -56,13 +58,13 @@ USAGE:
                 --s1-content <source1 content dir, no spaces> (--vmf <file> | --bsp <file>)
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--game auto|csgo|portal2|l4d2|portal]   (also read files from the installed Source 1 games)
-                [--no-clean] [--trim] [--cull-faces] [--split-skybox]
+                [--no-clean] [--trim] [--cull-faces] [--split-skybox] [--split-detail]
                 [--no-sky] [--no-lighting] [--no-probes] [--no-edge-fade] [--keep-air-gaps] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
                 [--tidy-prefabs | --move-sound-to-audio-prefab | --organize-prefabs] [--tidy-dust] [--prefab-routes routes.txt]
   cs2imp prefabs <maps/prefabs/<map> dir> --map <map> [--extended] [--prefab-routes routes.txt] [--dry-run] [--restore]
                                   move entities between the importer's per-map prefab .vmap files (backs up first; EXPERIMENTAL)
   cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
-  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--game GAME] [--no-trim] [--no-tidy-prefabs] [--tidy-dust]
+  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--game GAME] [--no-trim] [--no-tidy-prefabs] [--tidy-dust] [--split-detail]
                                   the same one-step conversion, from the command line (prefabs are tidied unless --no-tidy-prefabs)
                                   Materials, models and sounds are read from every installed Source 1 game (CS:GO, Portal 2,
                                   Left 4 Dead 2, Portal); the map's own game is searched first. GAME = auto (default; guessed
@@ -73,6 +75,8 @@ USAGE:
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
              [--width 4096] [--yaw 0] [--hdr] [--no-cross]
+  cs2imp voidcut <in.vmf> [-o out.vmf]      cut every brush at any angle down to what the playable air sees (needs a sealed map + spawns; the same step runs inside --trim)
+  cs2imp voidfaces <in.vmf> [--at X,Y,Z [--radius 1500]]   list faces that are partly seen, partly in the void (use the console's getpos for --at)
   cs2imp probes <in.vmf> [-o out.vmf] [--rooms 8-12 | --rooms 10] [--max-room-size 0] [--margin 64]
                 [--merge-threshold 0.3] [--fade-overlap 0.2 | --no-edge-fade] [--voxel 16] [--dry-run]    one light probe + cubemap volume per detected room
   cs2imp lighting <in.vmf> [-o out.vmf] [--sky-vmat materials/skybox/x.vmat] [--sun-scale 0.01] [--no-fog] [--dry-run]
@@ -97,7 +101,7 @@ struct Args {
 
 const VALUED: &[&str] = &[
     "o", "report", "min-volume", "min-thickness", "void-depth", "voxel", "cs2", "s1", "s1-content", "game", "steam",
-    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "rooms", "max-room-size", "margin", "wall-margin", "merge-threshold", "fade-overlap", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes",
+    "addon", "map", "vmf", "bsp", "config", "main", "sky", "skyname", "search", "out", "width", "yaw", "probe-size", "max-probes", "rooms", "max-room-size", "margin", "wall-margin", "merge-threshold", "fade-overlap", "sky-vmat", "sun-scale", "name", "particle-map", "prefab-routes", "at", "radius",
 ];
 
 fn parse_args(raw: &[String]) -> Args {
@@ -175,6 +179,11 @@ fn cmd_clean(a: &Args) -> Result<(), String> {
         println!("  shrink: {} of {} brushes cut down to what the playable space sees ({:.1}s)", sr.shrunk.len(), sr.brushes_seen, t.elapsed().as_secs_f64());
         for (id, pieces, cuts) in sr.shrunk.iter().take(20) {
             println!("    brush {id}: {pieces} piece(s), {cuts} cut(s)");
+        }
+        let t = std::time::Instant::now();
+        match voidcut::run(&mut v, &voidcut::VoidCutOptions { voxel: opts.voxel, ..Default::default() }) {
+            Ok(r) => println!("  voidcut: {} brushes cut at any angle to the hull of the air that sees them ({} planes; void-facing area {:.0} -> {:.0}; {:.1}s)", r.brushes_cut.len(), r.planes, r.void_area_before, r.void_area_after, t.elapsed().as_secs_f64()),
+            Err(e) => println!("  voidcut skipped: {e}"),
         }
         let t = std::time::Instant::now();
         let r = clean::cull_faces(&mut v, opts.voxel.min(4.0))?;
@@ -394,6 +403,7 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         opts: opts_from(a)?,
         skip_clean: a.sw.contains("no-clean"),
         split_skybox: a.sw.contains("split-skybox"),
+        split_detail: a.sw.contains("split-detail"),
         config: a.val.get("config").map(PathBuf::from),
         trim: a.sw.contains("trim"),
         sky: !a.sw.contains("no-sky"),
@@ -428,6 +438,44 @@ fn tidy_from_switches(a: &Args, by_default: bool) -> prefabs::Tidy {
         t.dust = true;
     }
     t
+}
+
+fn cmd_voidcut(a: &Args) -> Result<(), String> {
+    let inp = a.pos.get(1).ok_or("missing vmf")?;
+    let mut v = vmf::Vmf::parse(&std::fs::read_to_string(inp).map_err(|e| e.to_string())?)?;
+    let r = voidcut::run(&mut v, &voidcut::VoidCutOptions::default())?;
+    println!("{} brushes cut ({} planes); void-facing face area {:.0} -> {:.0}; air-facing samples {} -> {}", r.brushes_cut.len(), r.planes, r.void_area_before, r.void_area_after, r.seen_samples_before, r.seen_samples_after);
+    if let Some(o) = a.val.get("o") {
+        std::fs::write(o, v.to_text()).map_err(|e| e.to_string())?;
+        println!("wrote {o}");
+    }
+    Ok(())
+}
+
+fn cmd_voidfaces(a: &Args) -> Result<(), String> {
+    let v = vmf::Vmf::parse(&std::fs::read_to_string(a.pos.get(1).ok_or("missing vmf")?).map_err(|e| e.to_string())?)?;
+    let mut r = voidcut::report(&v, 8.0)?;
+    r.retain(|f| f.void_frac > 0.005 && f.void_frac < 0.995 && f.amax.x > -1e8);
+    // --at "x y z" [--radius R]: only faces whose seen or void part is near that point (use the console's `getpos`)
+    if let Some(at) = a.val.get("at") {
+        let c: Vec<f64> = at.split(|ch: char| ch.is_whitespace() || ch == ',').filter_map(|x| x.parse().ok()).collect();
+        if c.len() < 3 {
+            return Err("--at needs three numbers: X,Y,Z (the console's getpos shows them)".into());
+        }
+        let p = geom::v3(c[0], c[1], c[2]);
+        let rad: f64 = a.val.get("radius").and_then(|x| x.parse().ok()).unwrap_or(1500.0);
+        let near = |lo: geom::V3, hi: geom::V3| {
+            let q = geom::v3(p.x.clamp(lo.x, hi.x), p.y.clamp(lo.y, hi.y), p.z.clamp(lo.z, hi.z));
+            (q - p).len() <= rad
+        };
+        r.retain(|f| near(f.amin, f.amax) || near(f.vmin, f.vmax));
+    }
+    r.sort_by(|x, y| (y.area * y.void_frac).partial_cmp(&(x.area * x.void_frac)).unwrap());
+    println!("{} faces partly in view, partly in the void", r.len());
+    for f in r.iter().take(25) {
+        println!("brush {} side {} {:<34} area {:>8.0} void {:>3.0}% n=({:.2} {:.2} {:.2})\n    void part {:.0} {:.0} {:.0} .. {:.0} {:.0} {:.0}\n    seen part {:.0} {:.0} {:.0} .. {:.0} {:.0} {:.0}", f.brush, f.side, f.material, f.area, f.void_frac * 100.0, f.normal.x, f.normal.y, f.normal.z, f.vmin.x, f.vmin.y, f.vmin.z, f.vmax.x, f.vmax.y, f.vmax.z, f.amin.x, f.amin.y, f.amin.z, f.amax.x, f.amax.y, f.amax.z);
+    }
+    Ok(())
 }
 
 fn cmd_prefabs(a: &Args) -> Result<(), String> {
@@ -466,6 +514,7 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             air_gap_cull: !a.sw.contains("keep-air-gaps"),
             edge_fade: !a.sw.contains("no-edge-fade"),
             tidy: tidy_from_switches(a, true),
+            split_detail: a.sw.contains("split-detail"),
             bsp,
         },
         progress::Reporter::console(),
@@ -580,6 +629,8 @@ fn main() -> ExitCode {
         Some("gui") => launch_gui(),
         Some("convert") => cmd_convert(&a),
         Some("games") => cmd_games(&a),
+        Some("voidfaces") => cmd_voidfaces(&a),
+        Some("voidcut") => cmd_voidcut(&a),
         Some("prefabs") => cmd_prefabs(&a),
         Some("decompile") => cmd_decompile(&a),
         Some("lighting") => cmd_lighting(&a),

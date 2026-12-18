@@ -174,6 +174,8 @@ pub struct Request {
     /// After the importer ran, which kinds of entity to sort into the prefab files they belong in (the window's
     /// "Tidy prefabs" checkboxes: sounds -> audio, omni lights -> lighting, sky/fog -> environment, ...).
     pub tidy: crate::prefabs::Tidy,
+    /// Import plain func_detail (non-vis) brushes in a second importer run, after the vis world.
+    pub split_detail: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -239,6 +241,7 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
         opts: Options::default(),
         skip_clean: false,
         split_skybox: false,
+        split_detail: req.split_detail,
         config: None,
         trim: req.trim,
         sky: true,
@@ -332,7 +335,7 @@ mod tests {
             }
         });
         let out = convert(
-            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, game: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default() },
+            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, game: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default(), split_detail: false },
             say,
         )
         .expect("conversion should succeed without CS2 installed");
@@ -352,7 +355,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("x.bsp");
         fs::write(&f, b"this is not a bsp at all").unwrap();
-        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, game: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default() }, Reporter::with(|_| {})).err().unwrap();
+        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, game: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default(), split_detail: false }, Reporter::with(|_| {})).err().unwrap();
         assert!(e.contains("VBSP"), "{e}");
         let _ = fs::remove_dir_all(&dir);
     }

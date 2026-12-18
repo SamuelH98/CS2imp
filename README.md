@@ -164,6 +164,7 @@ flowchart LR
 | "Invalid Output" / "Invalid Target" | *always* | `fixlogic` and `ioprune` | [📄](docs/entity-io.md) |
 | Probes or names lost in import | *always* | `probefix` | [📄](docs/import-repairs.md#probefix) |
 | Converted models fail to compile | *always* | `fixmdl` | [📄](docs/import-repairs.md#fixmdl) |
+| Non-vis brushes block Valve's face merging | `--split-detail` (off by default) | Takes plain `func_detail` entities (no targetname, no connections) out of the main VMF just before Valve's importer, so it merges the vis world on its own. They are imported afterwards in a second importer run as `<map>_detail` (`maps/<map>_detail.vmf`); load it next to the main map in Hammer. cs2imp does not merge meshes or faces itself. Not yet checked against Valve's importer. |
 | "Invalid Material" in Hammer | *always* | Closest CS2 material, or a gray stand-in | [📄](docs/import-repairs.md#material-check) |
 
 ## 🧊 Spotlight: cubemaps that fill themselves

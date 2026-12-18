@@ -39,7 +39,9 @@ const CARD_BAD: Color32 = Color32::from_rgb(52, 22, 32);
 const HERO_LEFT: Color32 = Color32::from_rgb(176, 90, 4);
 const HERO_RIGHT: Color32 = Color32::from_rgb(10, 22, 62);
 
-const CONTENT_WIDTH: f32 = 680.0;
+const CONTENT_WIDTH: f32 = 1120.0;
+/// Space between the two columns.
+const COLUMN_GAP: f32 = 22.0;
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo-512.png");
 
 #[derive(Default)]
@@ -75,6 +77,7 @@ struct App {
     probes: bool,
     air_gap_cull: bool,
     edge_fade: bool,
+    split_detail: bool,
     tidy: crate::prefabs::Tidy,
     det: Detected,
     notice: Option<String>,
@@ -84,8 +87,8 @@ struct App {
 
 pub fn run() -> Result<(), String> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([760.0, 880.0])
-        .with_min_inner_size([600.0, 560.0])
+        .with_inner_size([1200.0, 800.0])
+        .with_min_inner_size([1000.0, 640.0])
         .with_title("CS2imp - Source 1 to CS2")
         .with_drag_and_drop(true);
     if let Some((rgba, width, height)) = decode_png(LOGO_PNG) {
@@ -453,6 +456,7 @@ impl App {
             probes: true,
             air_gap_cull: true,
             edge_fade: true,
+            split_detail: false,
             // omni lights -> lighting is off until the user ticks it
             tidy: crate::prefabs::Tidy::window_default(),
             det: job::detect(),
@@ -493,7 +497,7 @@ impl App {
     fn start(&mut self, ctx: &egui::Context) {
         let Some(bsp) = self.bsp.clone() else { return };
         *lock(&self.shared) = Shared { running: true, step: 0, of: 5, label: "Starting".into(), ..Default::default() };
-        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), game: None, trim: self.trim, probes: self.probes, air_gap_cull: self.air_gap_cull, edge_fade: self.edge_fade, tidy: self.tidy };
+        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), game: None, trim: self.trim, probes: self.probes, air_gap_cull: self.air_gap_cull, edge_fade: self.edge_fade, tidy: self.tidy, split_detail: self.split_detail };
 
         let (sh, c) = (self.shared.clone(), ctx.clone());
         let say = Reporter::with(move |e| {
@@ -653,6 +657,10 @@ impl App {
             }
 
             divider(ui);
+            group_label(ui, "Import order");
+            option(ui, &mut self.split_detail, "Import detail brushes separately", "Takes func_detail (non-vis) brushes out first, so Valve's importer merges the vis world on its own, then imports them afterwards as a second map (<name>_detail).");
+
+            divider(ui);
             let t = self.tidy;
             let on = [t.sounds, t.lights, t.environment, t.probes, t.dust].iter().filter(|b| **b).count();
             egui::CollapsingHeader::new(RichText::new(format!("Tidy prefabs   ·   {on} of 5 on")).strong().color(TEXT))
@@ -754,13 +762,11 @@ impl App {
         }
     }
 
-    fn draw(&mut self, ui: &mut Ui, snap: &Snap, hovering: bool) {
+    /// Left column: pick the map, check the setup, convert, and follow progress / the result.
+    fn left_column(&mut self, ui: &mut Ui, snap: &Snap, hovering: bool) {
         let busy = snap.running;
         let has_map = self.bsp.is_some();
         let finished = matches!(snap.result, Some(Ok(_)));
-
-        self.header(ui);
-        ui.add_space(4.0);
 
         step_header(ui, 1, "Choose your map", "Pick the Source 1 .bsp you want to bring over.", has_map);
         if has_map {
@@ -768,9 +774,6 @@ impl App {
         } else {
             self.drop_zone(ui, busy, hovering && !busy);
         }
-
-        step_header(ui, 2, "Customize", "The defaults suit most maps. Change them only if you need to.", false);
-        ui.add_enabled_ui(has_map && !busy, |ui| self.settings_card(ui));
 
         step_header(ui, 3, "Convert", "CS2imp will build your addon project in one go.", finished);
         self.setup_card(ui, busy);
@@ -800,12 +803,39 @@ impl App {
         }
 
         self.results(ui, snap);
+    }
 
-        ui.add_space(10.0);
+    /// Right column: the options.
+    fn right_column(&mut self, ui: &mut Ui, snap: &Snap) {
+        let has_map = self.bsp.is_some();
+        step_header(ui, 2, "Customize", "The defaults suit most maps. Change them only if you need to.", false);
+        ui.add_enabled_ui(has_map && !snap.running, |ui| self.settings_card(ui));
+    }
+
+    fn draw(&mut self, ui: &mut Ui, snap: &Snap, hovering: bool) {
+        self.header(ui);
+        ui.add_space(4.0);
+
+        // two columns side by side: map + convert on the left, options on the right
+        let w = ui.available_width();
+        let col = ((w - COLUMN_GAP) / 2.0).floor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+            ui.allocate_ui_with_layout(vec2(col, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col);
+                self.left_column(ui, snap, hovering);
+            });
+            ui.allocate_ui_with_layout(vec2(col, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col);
+                self.right_column(ui, snap);
+            });
+        });
+
+        ui.add_space(8.0);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(format!("CS2imp v{}  ·  GPL-3.0-or-later", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED.gamma_multiply(0.8)));
         });
-        ui.add_space(14.0);
+        ui.add_space(8.0);
     }
 }
 
@@ -823,9 +853,9 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 let w = (ui.available_width() - 40.0).clamp(300.0, CONTENT_WIDTH);
-                ui.add_space(18.0);
+                ui.add_space(14.0);
                 ui.vertical_centered(|ui| {
                     ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(w);
