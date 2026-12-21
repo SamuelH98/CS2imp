@@ -51,6 +51,40 @@ pub fn is_see_through(m: &str) -> bool {
     SEE_THROUGH_WORDS.iter().any(|w| l.contains(w)) || extra_see_through().read().map_or(false, |s| s.contains(&l))
 }
 
+/// The direction of a `uaxis` / `vaxis` value, `[x y z shift] scale`.
+fn axis_dir(s: &str) -> Option<V3> {
+    let mut n = s.trim_start().strip_prefix('[')?.split_whitespace().map_while(|t| t.parse::<f64>().ok());
+    Some(v3(n.next()?, n.next()?, n.next()?).norm())
+}
+
+/// Give every side whose texture axes cannot be projected onto its face (the face is seen edge-on, so the
+/// texture has no area there) the world-aligned axes Hammer would use. Faces added by the cutting steps and
+/// faces without texture data in the BSP otherwise get floor axes even on walls. Returns how many changed.
+pub fn repair_texture_axes(n: &mut Node) -> usize {
+    if !n.name.eq_ignore_ascii_case("side") {
+        return n.children.iter_mut().map(repair_texture_axes).sum();
+    }
+    let Some(p) = n.get("plane").and_then(parse_plane) else { return 0 };
+    let Some(pl) = Plane::from_points(p[0], p[1], p[2]) else { return 0 };
+    let axis = |k: &str| n.get(k).and_then(axis_dir);
+    if let (Some(u), Some(v)) = (axis("uaxis"), axis("vaxis")) {
+        if u.cross(v).dot(pl.n).abs() > 0.01 {
+            return 0;
+        }
+    }
+    let (x, y, z) = (pl.n.x.abs(), pl.n.y.abs(), pl.n.z.abs());
+    let (u, v) = if z >= x && z >= y {
+        ("[1 0 0 0] 0.25", "[0 -1 0 0] 0.25")
+    } else if x >= y {
+        ("[0 1 0 0] 0.25", "[0 0 -1 0] 0.25")
+    } else {
+        ("[1 0 0 0] 0.25", "[0 0 -1 0] 0.25")
+    };
+    n.set("uaxis", u.into());
+    n.set("vaxis", v.into());
+    1
+}
+
 pub struct Brush {
     pub id: String,
     pub world: bool,
@@ -255,5 +289,25 @@ impl Vmf {
             !(c.name.eq_ignore_ascii_case("solid") && c.get("id").map_or(false, |i| ids.contains(i)))
         });
         before - w.children.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wall_faces_with_floor_axes_are_repaired() {
+        let side = |plane: &str| format!("side {{ \"plane\" \"{plane}\" \"uaxis\" \"[1 0 0 0] 0.25\" \"vaxis\" \"[0 -1 0 0] 0.25\" }}");
+        // a floor, a wall facing x and a wall facing y
+        let text = format!(
+            "world {{ solid {{ {} {} {} }} }}",
+            side("(0 64 0) (64 64 0) (64 0 0)"),
+            side("(64 64 0) (64 0 0) (64 0 64)"),
+            side("(64 0 0) (0 0 0) (0 0 64)")
+        );
+        let mut vmf = Vmf::parse(&text).unwrap();
+        assert_eq!(vmf.roots.iter_mut().map(repair_texture_axes).sum::<usize>(), 2);
+        assert_eq!(vmf.roots.iter_mut().map(repair_texture_axes).sum::<usize>(), 0);
     }
 }

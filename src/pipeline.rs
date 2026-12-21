@@ -870,6 +870,11 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         say.line("  (cleanup skipped)");
     }
 
+    let repaired: usize = vmf.roots.iter_mut().map(crate::vmf::repair_texture_axes).sum();
+    if repaired > 0 {
+        say.line(format!("  texture axes: repaired {repaired} faces whose texture was projected edge-on"));
+    }
+
     let mut map_vmts: Vec<String> = vec![];
     let mut map_mdls: Vec<String> = vec![];
     {
