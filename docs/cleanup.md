@@ -36,9 +36,22 @@ Clips brushes that cross the playable region's padded bounding box with an axis-
 
 `trim` and the per-brush shrink cut along the world axes, so a brush that overshoots diagonally (a rotated roof, a slanted wall, a beam) keeps its overshoot. `voidcut` runs after them and clips every brush by the hull of the playable air that can see it, plus 32 units, in 26 directions (the axes, the edge and body diagonals) and at the brush's own slanted side angles. The brush stays convex and the new faces are nodraw.
 
-It cannot remove anything you can see: a cut is rejected if a single sampled point of a face that playable air sees would fall off the brush, and the whole step is thrown away if the map no longer seals. Run it alone with `cs2imp voidcut map.vmf -o out.vmf`.
+After the hull cut, `voidcut` deals with faces that run from the playable space out into the void, such as a ledge or wall that continues through the map's wall:
 
-To find a face that pokes into the void, stand where you can see it, run `getpos` in the console and use `cs2imp voidfaces map.vmf --at "x y z"`. It lists faces that are partly seen and partly fronted by unreachable space, with the brush id and both extents. Faces that straddle like this can only be fixed by splitting the brush, which `voidcut` does not do.
+* **Split.** A brush with a face that is partly seen and partly in front of nothing is split by a plane perpendicular to that face, where the seen part ends (or the plane that separates them best, repeated like a k-d tree for faces that are interleaved). Splitting changes no geometry: the pieces together are exactly the brush, so no collision and nothing visible is lost.
+* **Nodraw.** A face that never has playable air in front of it (sampled at most 16 units apart) is set to nodraw. The void part of a split face is such a face, so it stops rendering.
+
+It cannot remove anything you can see: a hull cut is rejected if a single sampled point of a face that playable air sees would fall off the brush, and the whole step is thrown away if the map no longer seals. Run it alone with `cs2imp voidcut map.vmf -o out.vmf`.
+
+To find a face that pokes into the void, stand where you can see it, run `getpos` in the console and use `cs2imp voidfaces map.vmf --at X,Y,Z`. It lists faces that are partly seen and partly fronted by unreachable space, with the brush id and both extents. Faces whose seen and void parts are tangled together can be left over (reported as "unresolved").
+
+### Deleting nodraw faces (`--delete-nodraw`)
+
+Nodraw faces render nothing but stay in the imported map. `--delete-nodraw` (GUI: "Delete hidden (nodraw) faces"; alone: `cs2imp delnodraw <addon content dir> --map <map>`) removes them from the importer's `.vmap` files after the import, with a backup of every file (`--restore` puts them back).
+
+Each mesh is rebuilt from the faces that stay: the half-edge tables are renumbered, the holes get boundary loops, and the vertex, corner, edge and face data nothing refers to is dropped. A rebuilt mesh is checked (opposite pairs, loops, index ranges), and the faces that were visible must have the same corners and materials afterwards, otherwise the file is left alone. Meshes made only of nodraw faces are kept as they are (they are blockers).
+
+This is experimental: a mesh with deleted faces is open and no longer has a closed volume, so a brush whose hidden sides were its only backing may stop colliding from behind. Check the result in Hammer.
 
 ## `--cull-faces`: nodraw and hidden faces
 

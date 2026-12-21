@@ -130,6 +130,7 @@ fn shrink_one(
     solid: &Node,
     fill: &Fill,
     idx: &FrontierIndex,
+    vis: &crate::voidcut::Vis,
     o: &ShrinkOptions,
     next_id: &mut u64,
 ) -> Option<(Vec<Node>, usize)> {
@@ -142,7 +143,21 @@ fn shrink_one(
     }
     let s = fill.grid.s;
     let margin = o.margin.max(2.0 * s);
-    let cells = idx.exposed(fill, &b, s);
+    let mut cells = idx.exposed(fill, &b, s);
+    // faces that something sees only through a gap thinner than a voxel look buried to the grid: add the cells in
+    // front of every sampled point that exact geometry says is seen
+    for (si, (pl, poly)) in b.planes.iter().zip(&b.geo.polys).enumerate() {
+        if poly.len() < 3 || b.materials.get(si).map_or(true, |m| m.to_ascii_lowercase().starts_with("tools/")) {
+            continue;
+        }
+        for p in crate::voidcut::sample_poly_pub(poly, pl.n, 12.0) {
+            if vis.front(p, pl.n) == Some(crate::voidcut::Kind::Air) {
+                cells.push(fill.grid.cell_of(p + pl.n * (s * 1.5)));
+            }
+        }
+    }
+    cells.sort();
+    cells.dedup();
     if cells.is_empty() {
         // not touching playable air: the void/buried passes decide whether it stays
         return None;
@@ -211,6 +226,7 @@ pub fn run(vmf: &mut Vmf, o: &ShrinkOptions) -> Result<ShrinkReport, String> {
         fill_vmf(vmf, &brushes, &alive, o.voxel)?
     };
     let idx = FrontierIndex::new(&fill);
+    let vis = crate::voidcut::Vis::new(vmf, &fill);
     let mut next_id = vmf.roots.iter().map(max_id).max().unwrap_or(0) + 1;
     let mut rep = ShrinkReport::default();
     for root in vmf.roots.iter_mut() {
@@ -225,7 +241,7 @@ pub fn run(vmf: &mut Vmf, o: &ShrinkOptions) -> Result<ShrinkReport, String> {
         for c in old {
             if c.name.eq_ignore_ascii_case("solid") {
                 rep.brushes_seen += 1;
-                if let Some((pieces, cuts)) = shrink_one(&c, &fill, &idx, o, &mut next_id) {
+                if let Some((pieces, cuts)) = shrink_one(&c, &fill, &idx, &vis, o, &mut next_id) {
                     rep.shrunk.push((c.get("id").unwrap_or("").to_string(), pieces.len(), cuts));
                     new.extend(pieces);
                     continue;

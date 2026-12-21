@@ -78,6 +78,9 @@ struct App {
     air_gap_cull: bool,
     edge_fade: bool,
     split_detail: bool,
+    delete_nodraw: bool,
+    /// Current egui zoom factor, steered every frame so the whole page fits the window without scrolling.
+    zoom: f32,
     tidy: crate::prefabs::Tidy,
     det: Detected,
     notice: Option<String>,
@@ -457,6 +460,8 @@ impl App {
             air_gap_cull: true,
             edge_fade: true,
             split_detail: false,
+            delete_nodraw: false,
+            zoom: 1.0,
             // omni lights -> lighting is off until the user ticks it
             tidy: crate::prefabs::Tidy::window_default(),
             det: job::detect(),
@@ -497,7 +502,7 @@ impl App {
     fn start(&mut self, ctx: &egui::Context) {
         let Some(bsp) = self.bsp.clone() else { return };
         *lock(&self.shared) = Shared { running: true, step: 0, of: 5, label: "Starting".into(), ..Default::default() };
-        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), game: None, trim: self.trim, probes: self.probes, air_gap_cull: self.air_gap_cull, edge_fade: self.edge_fade, tidy: self.tidy, split_detail: self.split_detail };
+        let req = Request { bsp, name: self.name.clone(), cs2: self.det.cs2.clone(), s1: self.det.s1.clone(), game: None, trim: self.trim, probes: self.probes, air_gap_cull: self.air_gap_cull, edge_fade: self.edge_fade, tidy: self.tidy, split_detail: self.split_detail, delete_nodraw: self.delete_nodraw };
 
         let (sh, c) = (self.shared.clone(), ctx.clone());
         let say = Reporter::with(move |e| {
@@ -659,6 +664,10 @@ impl App {
             divider(ui);
             group_label(ui, "Import order");
             option(ui, &mut self.split_detail, "Import detail brushes separately", "Takes func_detail (non-vis) brushes out first, so Valve's importer merges the vis world on its own, then imports them afterwards as a second map (<name>_detail).");
+
+            divider(ui);
+            group_label(ui, "Result");
+            option(ui, &mut self.delete_nodraw, "Delete hidden (nodraw) faces", "Removes the faces that render nothing from the imported map, so what is left is only what can be seen. Experimental: edits the importer's .vmap files (backed up first).");
 
             divider(ui);
             let t = self.tidy;
@@ -852,18 +861,39 @@ impl eframe::App for App {
         if snap.running {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
+        // No scrolling: the page is measured every frame and the zoom is steered so it always fits the window.
+        let z = self.zoom;
+        ctx.set_zoom_factor(z);
+        let unscaled = ctx.screen_rect().size() * z; // window size in points at zoom 1
+        let mut content_h = 0.0f32;
+        let mut avail_h = 0.0f32;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                let w = (ui.available_width() - 40.0).clamp(300.0, CONTENT_WIDTH);
-                ui.add_space(14.0);
-                ui.vertical_centered(|ui| {
-                    ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
-                        ui.set_width(w);
-                        self.draw(ui, &snap, hovering);
-                    });
+            avail_h = ui.max_rect().height();
+            let w = (ui.available_width() - 40.0).clamp(300.0, CONTENT_WIDTH);
+            ui.add_space(14.0);
+            ui.vertical_centered(|ui| {
+                let r = ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(w);
+                    self.draw(ui, &snap, hovering);
                 });
+                content_h = r.response.rect.height() + 14.0;
             });
         });
+        // two columns need about MIN_PAGE_WIDTH points; the page height decides the rest. Shrink as soon as it
+        // overflows, grow only when there is clearly spare room (the dead band stops it from flickering).
+        const MIN_PAGE_WIDTH: f32 = 900.0;
+        let max_by_width = unscaled.x / MIN_PAGE_WIDTH;
+        let mut target = z;
+        if content_h > avail_h {
+            target = z * avail_h / content_h * 0.985;
+        } else if content_h < avail_h * 0.9 {
+            target = z * avail_h / content_h * 0.97;
+        }
+        target = target.min(max_by_width).clamp(0.45, 1.5);
+        if (target - z).abs() > 0.012 {
+            self.zoom = target;
+            ctx.request_repaint();
+        }
 
         // while a file is being dragged over the window, the whole window becomes a drop target
         if hovering && !snap.running {

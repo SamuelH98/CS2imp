@@ -165,6 +165,8 @@ flowchart LR
 | Probes or names lost in import | *always* | `probefix` | [📄](docs/import-repairs.md#probefix) |
 | Converted models fail to compile | *always* | `fixmdl` | [📄](docs/import-repairs.md#fixmdl) |
 | Non-vis brushes block Valve's face merging | `--split-detail` (off by default) | Takes plain `func_detail` entities (no targetname, no connections) out of the main VMF just before Valve's importer, so it merges the vis world on its own. They are imported afterwards in a second importer run as `<map>_detail` (`maps/<map>_detail.vmf`); load it next to the main map in Hammer. cs2imp does not merge meshes or faces itself. Not yet checked against Valve's importer. |
+| Faces poke out into the void | on with `--trim` (`voidcut`) | Splits brushes whose face is partly seen and partly in the void, cuts brushes at any angle to what the playable space sees, and sets faces that only face the void to nodraw. See `docs/cleanup.md`. |
+| Too many nodraw faces | `--delete-nodraw` (off by default) | Deletes the faces that render nothing from the imported `.vmap` files, with backups (`cs2imp delnodraw --restore` undoes it). Experimental: the meshes become open, so check collision in Hammer. |
 | "Invalid Material" in Hammer | *always* | Closest CS2 material, or a gray stand-in | [📄](docs/import-repairs.md#material-check) |
 
 ## 🧊 Spotlight: cubemaps that fill themselves

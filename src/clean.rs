@@ -1016,7 +1016,8 @@ fn face_samples(pl: &crate::geom::Plane, poly: &[V3]) -> Vec<V3> {
         }
         !(pos && neg)
     };
-    let steps = |lo: f64, hi: f64| (((hi - lo) / 24.0).ceil() as usize).clamp(1, 16);
+    // a window of visible surface can be small: sample every 16 units, up to 48 steps across (coarser only on huge faces)
+    let steps = |lo: f64, hi: f64| (((hi - lo) / 16.0).ceil() as usize).clamp(1, 48);
     let (nu, nv) = (steps(u0, u1), steps(v0, v1));
     let mut out = vec![c];
     for p in poly {

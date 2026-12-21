@@ -551,6 +551,8 @@ pub struct ImportArgs {
     /// Take plain func_detail (non-vis) brushes out of the main VMF and import them afterwards as `<map>_detail`,
     /// so Valve's importer can merge the vis world on its own.
     pub split_detail: bool,
+    /// After the import, delete the faces that render nothing (tools/toolsnodraw) from the .vmap files.
+    pub delete_nodraw: bool,
     pub config: Option<PathBuf>,
     pub trim: bool,
     pub sky: bool,
@@ -658,6 +660,21 @@ fn prune_prefab_io(say: &Reporter, cs2game: &Path, map: &str, dry_run: bool, add
             }
         }
         Err(e) => say.line(format!("  I/O check skipped, nothing changed: {e}")),
+    }
+}
+
+/// Opt-in post-import step: delete the faces that render nothing from the importer's .vmap files.
+fn delete_nodraw_step(say: &Reporter, maps: &[&str], dry_run: bool, addon_content: &Path) {
+    say.line("  delete-nodraw: removing faces that render nothing (EXPERIMENTAL: a mesh that loses faces is open, check it in Hammer)");
+    for map in maps {
+        match crate::nodrawdel::delete_nodraw_addon(addon_content, map, dry_run) {
+            Ok(out) => {
+                for l in &out.log {
+                    say.line(format!("  delete-nodraw: {l}"));
+                }
+            }
+            Err(e) => say.line(format!("  delete-nodraw skipped for {map}: {e}")),
+        }
     }
 }
 
@@ -1037,6 +1054,13 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
 
     // the FGDs live under <CS2>/game, not the CS2 root (passing the root made the I/O check skip silently)
     prune_prefab_io(&say, &cs2game, &a.map, a.dry_run, &addon_content);
+    if a.delete_nodraw {
+        let mut maps = vec![a.map.as_str()];
+        if let Some(n) = &detail_map {
+            maps.push(n.as_str());
+        }
+        delete_nodraw_step(&say, &maps, a.dry_run, &addon_content);
+    }
 
     if !map_vmts.is_empty() {
         match import_materials(&say, &cfg, &vars, &addon_content, &work_dir, &map_vmts) {

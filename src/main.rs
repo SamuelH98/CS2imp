@@ -7,6 +7,7 @@ mod bsp;
 mod clean;
 mod decompile;
 mod detail;
+mod dispcut;
 mod dmx;
 mod fgd;
 mod fixlogic;
@@ -36,6 +37,8 @@ mod skyconv;
 mod sounds;
 mod shrink;
 mod trim;
+mod nodrawdel;
+mod viewdiff;
 mod voidcut;
 mod vmf;
 mod vpk;
@@ -58,13 +61,13 @@ USAGE:
                 --s1-content <source1 content dir, no spaces> (--vmf <file> | --bsp <file>)
                 [--addon NAME] [--map NAME] [--config tools.cfg] [--dry-run]
                 [--game auto|csgo|portal2|l4d2|portal]   (also read files from the installed Source 1 games)
-                [--no-clean] [--trim] [--cull-faces] [--split-skybox] [--split-detail]
+                [--no-clean] [--trim] [--cull-faces] [--split-skybox] [--split-detail] [--delete-nodraw]
                 [--no-sky] [--no-lighting] [--no-probes] [--no-edge-fade] [--keep-air-gaps] [--no-sounds] [--no-particles] [--particle-map particle_map.txt] [--sun-scale 0.01]
                 [--tidy-prefabs | --move-sound-to-audio-prefab | --organize-prefabs] [--tidy-dust] [--prefab-routes routes.txt]
   cs2imp prefabs <maps/prefabs/<map> dir> --map <map> [--extended] [--prefab-routes routes.txt] [--dry-run] [--restore]
                                   move entities between the importer's per-map prefab .vmap files (backs up first; EXPERIMENTAL)
   cs2imp                          opens the window: drop a .bsp, get a CS2 addon project (same as `cs2imp gui`)
-  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--game GAME] [--no-trim] [--no-tidy-prefabs] [--tidy-dust] [--split-detail]
+  cs2imp convert <map.bsp> [--name NAME] [--cs2 <CS2 dir>] [--s1 <source1 game dir>] [--game GAME] [--no-trim] [--no-tidy-prefabs] [--tidy-dust] [--split-detail] [--delete-nodraw]
                                   the same one-step conversion, from the command line (prefabs are tidied unless --no-tidy-prefabs)
                                   Materials, models and sounds are read from every installed Source 1 game (CS:GO, Portal 2,
                                   Left 4 Dead 2, Portal); the map's own game is searched first. GAME = auto (default; guessed
@@ -75,6 +78,7 @@ USAGE:
   cs2imp decompile <map.bsp> [-o map.vmf]   BSP -> VMF only (built in; no Java or bspsrc needed)
   cs2imp sky (--bsp <f.bsp> | --vmf <f.vmf> | --skyname <name>) [--search <dir>]... --out <addon content dir>
              [--width 4096] [--yaw 0] [--hdr] [--no-cross]
+  cs2imp delnodraw <addon content dir> --map <map> [--dry-run] [--restore]   delete the faces that render nothing from the imported .vmap files (EXPERIMENTAL; backs up first)
   cs2imp voidcut <in.vmf> [-o out.vmf]      cut every brush at any angle down to what the playable air sees (needs a sealed map + spawns; the same step runs inside --trim)
   cs2imp voidfaces <in.vmf> [--at X,Y,Z [--radius 1500]]   list faces that are partly seen, partly in the void (use the console's getpos for --at)
   cs2imp probes <in.vmf> [-o out.vmf] [--rooms 8-12 | --rooms 10] [--max-room-size 0] [--margin 64]
@@ -182,7 +186,7 @@ fn cmd_clean(a: &Args) -> Result<(), String> {
         }
         let t = std::time::Instant::now();
         match voidcut::run(&mut v, &voidcut::VoidCutOptions { voxel: opts.voxel, ..Default::default() }) {
-            Ok(r) => println!("  voidcut: {} brushes cut at any angle to the hull of the air that sees them ({} planes; void-facing area {:.0} -> {:.0}; {:.1}s)", r.brushes_cut.len(), r.planes, r.void_area_before, r.void_area_after, t.elapsed().as_secs_f64()),
+            Ok(r) => println!("  voidcut: {} brushes cut at any angle, {} split along the seen/void boundary (+{} pieces, {} faces unresolved), {} void-only faces set to nodraw, {} void pieces and {} terrain quarters/tiles deleted ({} tiles cut in quarters); void-facing area {:.0} -> {:.0}; {:.1}s", r.brushes_cut.len(), r.brushes_split, r.pieces_added, r.unresolved_faces, r.faces_nodrawn, r.pieces_removed, r.displacements_removed, r.displacements_split, r.void_area_before, r.void_area_after, t.elapsed().as_secs_f64()),
             Err(e) => println!("  voidcut skipped: {e}"),
         }
         let t = std::time::Instant::now();
@@ -404,6 +408,7 @@ fn cmd_import(a: &Args) -> Result<(), String> {
         skip_clean: a.sw.contains("no-clean"),
         split_skybox: a.sw.contains("split-skybox"),
         split_detail: a.sw.contains("split-detail"),
+        delete_nodraw: a.sw.contains("delete-nodraw"),
         config: a.val.get("config").map(PathBuf::from),
         trim: a.sw.contains("trim"),
         sky: !a.sw.contains("no-sky"),
@@ -440,11 +445,78 @@ fn tidy_from_switches(a: &Args, by_default: bool) -> prefabs::Tidy {
     t
 }
 
+/// `cs2imp delnodraw <addon content dir> --map <map> [--dry-run] [--restore]`
+fn cmd_delnodraw(a: &Args) -> Result<(), String> {
+    let dir = PathBuf::from(a.pos.get(1).ok_or("missing the addon content folder: cs2imp delnodraw <.../content/csgo_addons/<addon>> --map <map>")?);
+    let map = a.val.get("map").cloned().ok_or("--map <map name> is required")?;
+    if a.sw.contains("restore") {
+        for d in [dir.join("maps"), prefabs::prefab_dir(&dir, &map)] {
+            if d.is_dir() {
+                for l in prefabs::restore(&d)? {
+                    println!("{l}");
+                }
+            }
+        }
+        return Ok(());
+    }
+    let out = nodrawdel::delete_nodraw_addon(&dir, &map, a.sw.contains("dry-run"))?;
+    for l in &out.log {
+        println!("{l}");
+    }
+    println!("{} file(s) rewritten", out.files_changed.len());
+    Ok(())
+}
+
+/// `cs2imp viewdiff <original.vmf> <cleaned.vmf> -o out.json`: data for a 3D "what was removed" viewer.
+fn cmd_viewdiff(a: &Args) -> Result<(), String> {
+    let rd = |i: usize| -> Result<vmf::Vmf, String> {
+        vmf::Vmf::parse(&fs::read_to_string(a.pos.get(i).ok_or("usage: cs2imp viewdiff <original.vmf> <cleaned.vmf> -o out.json")?).map_err(|e| e.to_string())?)
+    };
+    let j = viewdiff::export(&rd(1)?, &rd(2)?, 8.0)?;
+    fs::write(a.val.get("o").ok_or("-o out.json is required")?, j).map_err(|e| e.to_string())
+}
+
+/// `cs2imp probe <in.vmf> --at "x,y,z;x,y,z"`: what the flood fill says about points (air / solid / void).
+/// `cs2imp holes <original.vmf> <cleaned.vmf>`: visible surface of the original that the result no longer covers.
+fn cmd_holes(a: &Args) -> Result<(), String> {
+    let rd = |i: usize| -> Result<vmf::Vmf, String> { vmf::Vmf::parse(&fs::read_to_string(a.pos.get(i).ok_or("usage: cs2imp holes <original.vmf> <cleaned.vmf>")?).map_err(|e| e.to_string())?) };
+    let lost = viewdiff::lost_visible(&rd(1)?, &rd(2)?, 8.0)?;
+    let total: f64 = lost.iter().map(|l| l.samples as f64 * l.step * l.step).sum();
+    println!("{} faces lost visible area, about {:.0} u^2 in total", lost.len(), total);
+    for l in lost.iter().take(30) {
+        println!("brush {} side {} {:<40} ~{:>8.0} u^2 lost ({} samples) around ({:.0} {:.0} {:.0}) n=({:.2} {:.2} {:.2})", l.brush, l.side, l.material, l.samples as f64 * l.step * l.step, l.samples, l.centroid.x, l.centroid.y, l.centroid.z, l.normal.x, l.normal.y, l.normal.z);
+    }
+    Ok(())
+}
+
+fn cmd_probe(a: &Args) -> Result<(), String> {
+    let v = vmf::Vmf::parse(&fs::read_to_string(a.pos.get(1).ok_or("missing vmf")?).map_err(|e| e.to_string())?)?;
+    let pts: Vec<geom::V3> = a
+        .val
+        .get("at")
+        .ok_or("--at \"x,y,z;x,y,z\" is required")?
+        .split(';')
+        .filter_map(|t| {
+            let c: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (c.len() == 3).then(|| geom::v3(c[0], c[1], c[2]))
+        })
+        .collect();
+    for (p, k) in pts.iter().zip(voidcut::probe(&v, 8.0, &pts)?) {
+        println!("({:.0} {:.0} {:.0}) {k}", p.x, p.y, p.z);
+        if a.sw.contains("brushes") {
+            for l in voidcut::brushes_at(&v, *p, 2.0) {
+                println!("    {l}");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn cmd_voidcut(a: &Args) -> Result<(), String> {
     let inp = a.pos.get(1).ok_or("missing vmf")?;
     let mut v = vmf::Vmf::parse(&std::fs::read_to_string(inp).map_err(|e| e.to_string())?)?;
     let r = voidcut::run(&mut v, &voidcut::VoidCutOptions::default())?;
-    println!("{} brushes cut ({} planes); void-facing face area {:.0} -> {:.0}; air-facing samples {} -> {}", r.brushes_cut.len(), r.planes, r.void_area_before, r.void_area_after, r.seen_samples_before, r.seen_samples_after);
+    println!("{} brushes cut ({} planes), {} brushes split into {} extra pieces ({} faces no plane could separate), {} void-only faces set to nodraw, {} void pieces and {} terrain quarters/tiles deleted ({} tiles cut in quarters); void-facing face area {:.0} -> {:.0}; air-facing samples {} -> {}", r.brushes_cut.len(), r.planes, r.brushes_split, r.pieces_added, r.unresolved_faces, r.faces_nodrawn, r.pieces_removed, r.displacements_removed, r.displacements_split, r.void_area_before, r.void_area_after, r.seen_samples_before, r.seen_samples_after);
     if let Some(o) = a.val.get("o") {
         std::fs::write(o, v.to_text()).map_err(|e| e.to_string())?;
         println!("wrote {o}");
@@ -455,6 +527,8 @@ fn cmd_voidcut(a: &Args) -> Result<(), String> {
 fn cmd_voidfaces(a: &Args) -> Result<(), String> {
     let v = vmf::Vmf::parse(&std::fs::read_to_string(a.pos.get(1).ok_or("missing vmf")?).map_err(|e| e.to_string())?)?;
     let mut r = voidcut::report(&v, 8.0)?;
+    let (all_void, all_area): (usize, f64) = r.iter().filter(|f| f.void_frac >= 0.995).fold((0, 0.0), |(n, a), f| (n + 1, a + f.area));
+    println!("{all_void} faces are entirely in front of void (total area {all_area:.0}) and still textured");
     r.retain(|f| f.void_frac > 0.005 && f.void_frac < 0.995 && f.amax.x > -1e8);
     // --at "x y z" [--radius R]: only faces whose seen or void part is near that point (use the console's `getpos`)
     if let Some(at) = a.val.get("at") {
@@ -515,6 +589,7 @@ fn cmd_convert(a: &Args) -> Result<(), String> {
             edge_fade: !a.sw.contains("no-edge-fade"),
             tidy: tidy_from_switches(a, true),
             split_detail: a.sw.contains("split-detail"),
+            delete_nodraw: a.sw.contains("delete-nodraw"),
             bsp,
         },
         progress::Reporter::console(),
@@ -631,6 +706,10 @@ fn main() -> ExitCode {
         Some("games") => cmd_games(&a),
         Some("voidfaces") => cmd_voidfaces(&a),
         Some("voidcut") => cmd_voidcut(&a),
+        Some("viewdiff") => cmd_viewdiff(&a),
+        Some("probe") => cmd_probe(&a),
+        Some("holes") => cmd_holes(&a),
+        Some("delnodraw") => cmd_delnodraw(&a),
         Some("prefabs") => cmd_prefabs(&a),
         Some("decompile") => cmd_decompile(&a),
         Some("lighting") => cmd_lighting(&a),
