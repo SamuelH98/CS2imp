@@ -460,6 +460,29 @@ pub fn extract(files: &Files, want: &Wanted, skyname: Option<&str>, out: &Path) 
     sum
 }
 
+/// Copy the VMT and textures of the map's `tools/` materials into the importer's game folder. The importer
+/// reads them to get texture sizes, but they are never converted (CS2 has its own), so they are left out of
+/// [`extract`]. Returns how many materials were found.
+pub fn extract_tool_materials(files: &Files, mats: &HashSet<String>, game: &Path) -> usize {
+    let put = |rel: &str| -> Option<Vec<u8>> {
+        let rel = rel.to_ascii_lowercase();
+        let bytes = files.read(&rel)?;
+        let dest = game.join(&rel);
+        fs::create_dir_all(dest.parent()?).ok()?;
+        fs::write(dest, &bytes).ok()?;
+        Some(bytes)
+    };
+    let mut found = 0;
+    for m in mats.iter().filter(|m| m.starts_with("tools/")) {
+        let Some(vmt) = put(&format!("materials/{m}.vmt")) else { continue };
+        found += 1;
+        for t in vmt_refs(&String::from_utf8_lossy(&vmt)).0 {
+            put(&format!("materials/{t}.vtf"));
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +557,20 @@ mod tests {
         // plain material and missing base are left alone
         assert!(flatten_vmt(base, &rd, 0).is_none());
         assert!(flatten_vmt(patch, &|_: &str| None, 0).is_none());
+    }
+
+    #[test]
+    fn tool_materials_reach_the_importer_game_folder() {
+        let game = std::env::temp_dir().join(format!("cs2imp_tools_{}", std::process::id()));
+        let pak = HashMap::from([
+            ("materials/tools/toolsnodraw.vmt".to_string(), b"\"LightmappedGeneric\" { \"$basetexture\" \"TOOLS/TOOLSNODRAW\" }".to_vec()),
+            ("materials/tools/toolsnodraw.vtf".to_string(), b"VTF".to_vec()),
+        ]);
+        let (files, _) = Files::open(None, pak);
+        let mats = HashSet::from(["tools/toolsnodraw".to_string(), "tools/missing".to_string()]);
+        assert_eq!(extract_tool_materials(&files, &mats, &game), 1);
+        assert!(game.join("materials/tools/toolsnodraw.vmt").is_file());
+        assert!(game.join("materials/tools/toolsnodraw.vtf").is_file());
+        let _ = fs::remove_dir_all(&game);
     }
 }

@@ -877,6 +877,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         let sum = crate::assets::extract(&files, &want, vmf.skyname().as_deref(), &a.s1content);
         map_vmts = sum.vmts.clone();
         map_mdls = sum.models.clone();
+        crate::assets::extract_tool_materials(&files, &want.materials, &a.s1game);
         let mirrored = mirror_to_game(&a.s1content, &a.s1game);
         if mirrored > 0 {
             say.line(format!("  copied {mirrored} extracted materials/models into the importer's game folder (it reads them from there)"));
