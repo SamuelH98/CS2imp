@@ -286,15 +286,26 @@ pub fn native_path(p: &Path) -> PathBuf {
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn open_folder(p: &Path) {
     let mut dir = native_path(p);
-    while !dir.exists() && dir.pop() {}
+    // Only ever hand a directory to the file manager: given a file, it would open it with whatever
+    // program is registered for that type.
+    while !dir.is_dir() && dir.pop() {}
+    if !dir.is_dir() {
+        return;
+    }
+    // On Windows, name Explorer by its full path rather than relying on the program search order.
     let prog = if cfg!(target_os = "windows") {
-        "explorer"
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("explorer.exe")
     } else if cfg!(target_os = "macos") {
-        "open"
+        PathBuf::from("/usr/bin/open")
     } else {
-        "xdg-open"
+        PathBuf::from("xdg-open")
     };
-    let _ = Command::new(prog).arg(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Ok(mut child) = Command::new(prog).arg(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        // Collect the exit status so no zombie process is left behind.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 #[cfg(test)]

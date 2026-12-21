@@ -178,15 +178,7 @@ Next steps in CS2 Hammer after importing both maps:
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn gen(args: &str) -> String {
-        let out = std::process::Command::new("python3")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/make_test_vmf.py"))
-            .args(args.split_whitespace())
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap()
-    }
+    use crate::testutil::make_test_vmf as gen;
 
     #[test]
     fn splits_sky_region_and_recenters() {

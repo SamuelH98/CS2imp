@@ -35,6 +35,8 @@ mod report;
 mod sky;
 mod skyconv;
 mod sounds;
+#[cfg(test)]
+mod testutil;
 mod shrink;
 mod trim;
 mod nodrawdel;
