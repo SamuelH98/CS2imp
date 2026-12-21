@@ -548,6 +548,11 @@ pub struct ImportArgs {
     pub opts: Options,
     pub skip_clean: bool,
     pub split_skybox: bool,
+    /// Take plain func_detail (non-vis) brushes out of the main VMF and import them afterwards as `<map>_detail`,
+    /// so Valve's importer can merge the vis world on its own.
+    pub split_detail: bool,
+    /// After the import, delete the faces that render nothing (tools/toolsnodraw) from the .vmap files.
+    pub delete_nodraw: bool,
     pub config: Option<PathBuf>,
     pub trim: bool,
     pub sky: bool,
@@ -655,6 +660,21 @@ fn prune_prefab_io(say: &Reporter, cs2game: &Path, map: &str, dry_run: bool, add
             }
         }
         Err(e) => say.line(format!("  I/O check skipped, nothing changed: {e}")),
+    }
+}
+
+/// Opt-in post-import step: delete the faces that render nothing from the importer's .vmap files.
+fn delete_nodraw_step(say: &Reporter, maps: &[&str], dry_run: bool, addon_content: &Path) {
+    say.line("  delete-nodraw: removing faces that render nothing (EXPERIMENTAL: a mesh that loses faces is open, check it in Hammer)");
+    for map in maps {
+        match crate::nodrawdel::delete_nodraw_addon(addon_content, map, dry_run) {
+            Ok(out) => {
+                for l in &out.log {
+                    say.line(format!("  delete-nodraw: {l}"));
+                }
+            }
+            Err(e) => say.line(format!("  delete-nodraw skipped for {map}: {e}")),
+        }
     }
 }
 
@@ -833,6 +853,13 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
                 Ok(r) => say.line(format!("  shrink: {} of {} brushes cut down to what is visible ({:.1}s)", r.shrunk.len(), r.brushes_seen, t0.elapsed().as_secs_f64())),
                 Err(e) => say.line(format!("  shrink skipped: {e}")),
             }
+            // then cut at any angle to the hull of the air that sees each brush (verified: the map must still seal
+            // and no air-facing surface may be lost, otherwise nothing is changed)
+            let t0 = std::time::Instant::now();
+            match crate::voidcut::run(&mut vmf, &crate::voidcut::VoidCutOptions { voxel: a.opts.voxel, ..Default::default() }) {
+                Ok(r) => say.line(format!("  voidcut: {} brushes cut at any angle to what the playable space sees ({:.1}s)", r.brushes_cut.len(), t0.elapsed().as_secs_f64())),
+                Err(e) => say.line(format!("  voidcut skipped: {e}")),
+            }
             let t0 = std::time::Instant::now();
             match clean::cull_faces(&mut vmf, a.opts.voxel.min(4.0)) {
                 Ok(r) => say.line(format!("  face cull: {} hidden faces set to nodraw, {} fully hidden brushes removed (voxel {}, {:.1}s)", r.faces, r.removed, r.voxel, t0.elapsed().as_secs_f64())),
@@ -954,6 +981,21 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             }
         }
     }
+    let mut detail_map: Option<String> = None;
+    if a.split_detail {
+        match crate::detail::split_detail(&mut vmf) {
+            None => say.line("  split-detail: no plain func_detail brushes; nothing to split"),
+            Some(sp) => {
+                let name = format!("{}_detail", a.map);
+                fs::write(maps_dir.join(format!("{name}.vmf")), sp.detail.to_text()).map_err(|e| e.to_string())?;
+                say.line(format!("  split-detail: {} func_detail entities ({} brushes) moved to {name}; imported after the vis world", sp.entities, sp.solids));
+                if !cfg.import.contains("-usebsp") {
+                    say.line("  split-detail: NOTE the import command has no -usebsp. Valve merges faces in that vbsp pass; without it the importer converts each brush as it is and nothing is merged, split or not. Add -usebsp to `import` in the cs2imp config if you want the merge.");
+                }
+                detail_map = Some(name);
+            }
+        }
+    }
     let after = report::stats(&vmf);
     // what the importer is about to be given: names and probe boxes to put back if it drops or resets them
     let name_hints = crate::probefix::hints_from_vmf(&vmf);
@@ -984,6 +1026,17 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
             last_output(&said)
         ));
     }
+    if let Some(name) = &detail_map {
+        // the non-vis brushes come last, in their own importer run, so they never sit on the vis world while it merges
+        let mut v2 = vars.clone();
+        v2.insert("map", name.clone());
+        let detail_vmf = maps_dir.join(format!("{name}.vmf"));
+        v2.insert("vmf", s(&detail_vmf));
+        match run_importer(&say, &cfg, &v2, &a.s1game, &detail_vmf) {
+            Ok(_) => say.line(format!("  split-detail: {name} imported; load it next to the main map in Hammer")),
+            Err(e) => say.line(format!("  split-detail: importing {name} failed ({e}); the detail VMF is kept at {}", detail_vmf.display())),
+        }
+    }
     if let Some(name) = &sky_map {
         let mut v2 = vars.clone();
         v2.insert("map", name.clone());
@@ -1001,6 +1054,13 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
 
     // the FGDs live under <CS2>/game, not the CS2 root (passing the root made the I/O check skip silently)
     prune_prefab_io(&say, &cs2game, &a.map, a.dry_run, &addon_content);
+    if a.delete_nodraw {
+        let mut maps = vec![a.map.as_str()];
+        if let Some(n) = &detail_map {
+            maps.push(n.as_str());
+        }
+        delete_nodraw_step(&say, &maps, a.dry_run, &addon_content);
+    }
 
     if !map_vmts.is_empty() {
         match import_materials(&say, &cfg, &vars, &addon_content, &work_dir, &map_vmts) {

@@ -1016,7 +1016,8 @@ fn face_samples(pl: &crate::geom::Plane, poly: &[V3]) -> Vec<V3> {
         }
         !(pos && neg)
     };
-    let steps = |lo: f64, hi: f64| (((hi - lo) / 24.0).ceil() as usize).clamp(1, 16);
+    // a window of visible surface can be small: sample every 16 units, up to 48 steps across (coarser only on huge faces)
+    let steps = |lo: f64, hi: f64| (((hi - lo) / 16.0).ceil() as usize).clamp(1, 48);
     let (nu, nv) = (steps(u0, u1), steps(v0, v1));
     let mut out = vec![c];
     for p in poly {
@@ -1165,15 +1166,7 @@ pub fn apply(vmf: &mut Vmf, rep: &Report) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn run(args: &str) -> String {
-        let out = std::process::Command::new("python3")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/make_test_vmf.py"))
-            .args(args.split_whitespace())
-            .output()
-            .expect("python3 needed for this test");
-        String::from_utf8(out.stdout).unwrap()
-    }
+    use crate::testutil::make_test_vmf as run;
 
     #[test]
     fn any_in_box_agrees_with_cell_by_cell_lookup() {
@@ -1218,15 +1211,7 @@ mod tests {
 #[cfg(test)]
 mod tests_cull {
     use super::*;
-
-    fn gen(args: &str) -> String {
-        let out = std::process::Command::new("python3")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/make_test_vmf.py"))
-            .args(args.split_whitespace())
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap()
-    }
+    use crate::testutil::make_test_vmf as gen;
 
     #[test]
     fn requested_voxel_size_is_respected_despite_far_brush() {

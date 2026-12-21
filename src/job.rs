@@ -174,6 +174,10 @@ pub struct Request {
     /// After the importer ran, which kinds of entity to sort into the prefab files they belong in (the window's
     /// "Tidy prefabs" checkboxes: sounds -> audio, omni lights -> lighting, sky/fog -> environment, ...).
     pub tidy: crate::prefabs::Tidy,
+    /// Import plain func_detail (non-vis) brushes in a second importer run, after the vis world.
+    pub split_detail: bool,
+    /// Delete the faces that render nothing (tools/toolsnodraw) from the imported .vmap files.
+    pub delete_nodraw: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -239,6 +243,8 @@ pub fn convert(req: Request, say: Reporter) -> Result<Outcome, String> {
         opts: Options::default(),
         skip_clean: false,
         split_skybox: false,
+        split_detail: req.split_detail,
+        delete_nodraw: req.delete_nodraw,
         config: None,
         trim: req.trim,
         sky: true,
@@ -280,15 +286,26 @@ pub fn native_path(p: &Path) -> PathBuf {
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn open_folder(p: &Path) {
     let mut dir = native_path(p);
-    while !dir.exists() && dir.pop() {}
+    // Only ever hand a directory to the file manager: given a file, it would open it with whatever
+    // program is registered for that type.
+    while !dir.is_dir() && dir.pop() {}
+    if !dir.is_dir() {
+        return;
+    }
+    // On Windows, name Explorer by its full path rather than relying on the program search order.
     let prog = if cfg!(target_os = "windows") {
-        "explorer"
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from).join("explorer.exe")
     } else if cfg!(target_os = "macos") {
-        "open"
+        PathBuf::from("/usr/bin/open")
     } else {
-        "xdg-open"
+        PathBuf::from("xdg-open")
     };
-    let _ = Command::new(prog).arg(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Ok(mut child) = Command::new(prog).arg(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        // Collect the exit status so no zombie process is left behind.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 #[cfg(test)]
@@ -332,7 +349,7 @@ mod tests {
             }
         });
         let out = convert(
-            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, game: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default() },
+            Request { bsp: bsp.clone(), name: "My Test Map".into(), cs2: Some(dir.join("no_cs2_here")), s1: None, game: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default(), split_detail: false, delete_nodraw: false },
             say,
         )
         .expect("conversion should succeed without CS2 installed");
@@ -352,7 +369,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("x.bsp");
         fs::write(&f, b"this is not a bsp at all").unwrap();
-        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, game: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default() }, Reporter::with(|_| {})).err().unwrap();
+        let e = convert(Request { bsp: f, name: "x".into(), cs2: None, s1: None, game: None, trim: false, probes: true, air_gap_cull: true, edge_fade: true, tidy: Default::default(), split_detail: false, delete_nodraw: false }, Reporter::with(|_| {})).err().unwrap();
         assert!(e.contains("VBSP"), "{e}");
         let _ = fs::remove_dir_all(&dir);
     }

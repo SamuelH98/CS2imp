@@ -119,7 +119,7 @@ fn clip(poly: &[V3], pl: &Plane) -> Vec<V3> {
     out
 }
 
-fn area(poly: &[V3]) -> f64 {
+pub fn area(poly: &[V3]) -> f64 {
     let mut s = v3(0.0, 0.0, 0.0);
     for k in 1..poly.len().saturating_sub(1) {
         s = s + (poly[k] - poly[0]).cross(poly[k + 1] - poly[0]);
