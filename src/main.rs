@@ -32,6 +32,7 @@ mod probefix;
 mod probes;
 mod progress;
 mod report;
+mod sanitize;
 mod sky;
 mod skyconv;
 mod sounds;

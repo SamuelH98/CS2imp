@@ -316,7 +316,7 @@ fn cut_one(solid: &Node, vis: &Vis, idx: &FrontierIndex, o: &VoidCutOptions, nex
     }
     drop_empty_sides(&mut piece);
     let nb = brush_from_node(&piece, true, "", 0)?;
-    if nb.geo.faces < 4 || nb.geo.volume <= 1.0 {
+    if !crate::sanitize::is_solid(&nb.planes, &nb.geo) || nb.geo.volume <= 1.0 {
         return None;
     }
     // exact local guarantee: every sampled point of a face that playable air sees must still be on the brush
@@ -585,7 +585,7 @@ fn split_rec(solid: Node, vis: &Vis, o: &VoidCutOptions, next_id: &mut u64, budg
         }
     };
     let (seen, void) = split_solid(&solid, &sp, next_id);
-    let ok = |n: &Node| brush_from_node(n, true, "", 0).map_or(false, |g| g.geo.faces >= 4 && g.geo.volume > 1.0);
+    let ok = |n: &Node| brush_from_node(n, true, "", 0).map_or(false, |g| crate::sanitize::is_solid(&g.planes, &g.geo) && g.geo.volume > 1.0);
     if !ok(&seen) || !ok(&void) {
         *unresolved += 1;
         return vec![solid];

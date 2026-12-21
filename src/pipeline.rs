@@ -823,6 +823,7 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
                     let r = clean::analyze(&split.sky, &so);
                     clean::apply(&mut split.sky, &r);
                 }
+                crate::sanitize::run(&mut split.sky.roots);
                 let name = format!("{}_skybox", a.map);
                 fs::write(maps_dir.join(format!("{name}.vmf")), split.sky.to_text()).map_err(|e| e.to_string())?;
                 sky_map = Some(name);
@@ -868,6 +869,15 @@ pub fn run_import(a: ImportArgs) -> Result<(), String> {
         }
     } else {
         say.line("  (cleanup skipped)");
+    }
+
+    // the importer crashes on a brush side without a polygon, so this runs even when cleanup is skipped
+    let san = crate::sanitize::run(&mut vmf.roots);
+    if san.brushes_removed + san.sides_removed + san.entities_removed > 0 {
+        say.line(format!(
+            "  importer safety: removed {} flat brushes, {} empty sides, {} emptied brush entities",
+            san.brushes_removed, san.sides_removed, san.entities_removed
+        ));
     }
 
     let repaired: usize = vmf.roots.iter_mut().map(crate::vmf::repair_texture_axes).sum();

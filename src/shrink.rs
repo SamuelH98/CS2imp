@@ -192,7 +192,7 @@ fn shrink_one(
                 }
                 let mut piece = solid.clone();
                 let n = trim_solid(&mut piece, lo, hi, next_id);
-                let ok = brush_from_node(&piece, true, "", 0).map_or(false, |g| g.geo.faces >= 4 && g.geo.volume > 1.0);
+                let ok = brush_from_node(&piece, true, "", 0).map_or(false, |g| crate::sanitize::is_solid(&g.planes, &g.geo) && g.geo.volume > 1.0);
                 if !ok {
                     continue;
                 }
